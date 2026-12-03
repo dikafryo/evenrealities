@@ -71,6 +71,8 @@ const runtime = {
   waiters: new Map(),
   /** @type {Map<string, string>} userToken held until the app polls once */
   pairTokens: new Map(),
+  /** @type {Map<string, {userId:string,status:string,data?:any,error?:any,createdAt:number,updatedAt?:number}>} */
+  results: new Map(),
 }
 
 function hash(value) {
@@ -143,6 +145,13 @@ function cleanExpiredPairings() {
     changed = true
   }
   if (changed) saveState()
+}
+
+function cleanResults() {
+  const now = Date.now()
+  for (const [id, result] of runtime.results) {
+    if (now - result.createdAt > 5 * 60_000) runtime.results.delete(id)
+  }
 }
 
 function isOnline(userId) {
@@ -294,37 +303,48 @@ function clearJob(job) {
   }
 }
 
-function enqueue(user, type, payload, timeoutMs) {
-  return new Promise((resolveJob, rejectJob) => {
-    if (!isOnline(user.id)) {
-      rejectJob(apiError('CONNECTOR_OFFLINE', '커넥터가 꺼져 있습니다. PC에서 connector를 실행하세요.', 503))
-      return
-    }
+function startJob(user, type, payload, timeoutMs) {
+  if (!isOnline(user.id)) {
+    throw apiError('CONNECTOR_OFFLINE', '커넥터가 꺼져 있습니다. PC에서 connector를 실행하세요.', 503)
+  }
 
-    const job = {
-      id: randomId(),
-      userId: user.id,
-      type,
-      payload,
-      resolve: resolveJob,
-      reject: rejectJob,
-      timer: null,
-    }
-    job.timer = setTimeout(() => {
-      clearJob(job)
-      rejectJob(apiError('TIMEOUT', '커넥터 응답 시간이 초과되었습니다.', 504))
-    }, timeoutMs)
-    job.timer.unref?.()
-    runtime.inflight.set(job.id, job)
-
-    const waiter = pickWaiter(user.id)
-    if (waiter) waiter.finish(job)
-    else {
-      const queue = runtime.jobs.get(user.id) ?? []
-      queue.push(job)
-      runtime.jobs.set(user.id, queue)
-    }
+  const job = {
+    id: randomId(),
+    userId: user.id,
+    type,
+    payload,
+    resolve: null,
+    reject: null,
+    timer: null,
+    createdAt: Date.now(),
+  }
+  const promise = new Promise((resolveJob, rejectJob) => {
+    job.resolve = resolveJob
+    job.reject = rejectJob
   })
+  job.timer = setTimeout(() => {
+    clearJob(job)
+    job.reject(apiError('TIMEOUT', '커넥터 응답 시간이 초과되었습니다.', 504))
+  }, timeoutMs)
+  job.timer.unref?.()
+  runtime.inflight.set(job.id, job)
+
+  const waiter = pickWaiter(user.id)
+  if (waiter) waiter.finish(job)
+  else {
+    const queue = runtime.jobs.get(user.id) ?? []
+    queue.push(job)
+    runtime.jobs.set(user.id, queue)
+  }
+  return { id: job.id, promise }
+}
+
+function enqueue(user, type, payload, timeoutMs) {
+  try {
+    return startJob(user, type, payload, timeoutMs).promise
+  } catch (error) {
+    return Promise.reject(error)
+  }
 }
 
 function pickWaiter(userId) {
@@ -406,6 +426,10 @@ function unlink(userId) {
       send(waiter.res, 401, { error: '연결이 해제되었습니다.', code: 'LINK_REVOKED' })
     }
     runtime.waiters.delete(userId)
+  }
+
+  for (const [id, entry] of runtime.results) {
+    if (entry.userId === userId) runtime.results.delete(id)
   }
 
   saveState()
@@ -724,12 +748,60 @@ async function handle(req, res) {
 
     const started = Date.now()
     try {
-      const data = await enqueue(user, 'ask', { notebookId, question }, ASK_TIMEOUT_MS)
-      send(res, 200, { ...data, elapsedMs: data?.elapsedMs ?? Date.now() - started })
-      console.log(`[ask] user ${user.id.slice(0, 8)} q=${question.length}ch ${Date.now() - started}ms`)
+      const job = startJob(user, 'ask', { notebookId, question }, ASK_TIMEOUT_MS)
+      const entry = { userId: user.id, status: 'pending', createdAt: Date.now() }
+      runtime.results.set(job.id, entry)
+      job.promise.then(
+        (data) => {
+          entry.status = 'done'
+          entry.data = data
+          entry.updatedAt = Date.now()
+          console.log(`[ask] user ${user.id.slice(0, 8)} done ${Date.now() - started}ms`)
+        },
+        (error) => {
+          entry.status = 'error'
+          entry.error = { code: error.code ?? 'UPSTREAM', message: error.message }
+          entry.updatedAt = Date.now()
+          console.log(`[ask] user ${user.id.slice(0, 8)} failed ${error.code ?? ''}`)
+        },
+      )
+      send(res, 202, { status: 'pending', jobId: job.id })
+      console.log(`[ask] user ${user.id.slice(0, 8)} queued q=${question.length}ch job=${job.id.slice(0, 8)}`)
     } catch (error) {
       send(res, error.status ?? 502, { error: error.message, code: error.code ?? 'UPSTREAM' })
     }
+    return
+  }
+
+  const askPollMatch = /^\/ask\/([a-f0-9]{24})$/.exec(url.pathname)
+  if (req.method === 'GET' && askPollMatch) {
+    const user = userFromRequest(req)
+    if (!user) {
+      send(res, 401, { error: '연결이 필요합니다.', code: 'LINK_REQUIRED' })
+      return
+    }
+    const entry = runtime.results.get(askPollMatch[1])
+    if (!entry || entry.userId !== user.id) {
+      send(res, 404, { status: 'expired' })
+      return
+    }
+    if (entry.status === 'pending') {
+      send(res, 200, { status: 'pending' })
+      return
+    }
+    if (entry.status === 'done') {
+      send(res, 200, {
+        ...entry.data,
+        status: 'done',
+        elapsedMs: entry.data?.elapsedMs ?? (entry.updatedAt ?? Date.now()) - entry.createdAt,
+      })
+      return
+    }
+    send(res, 200, {
+      status: 'error',
+      error: entry.error?.message ?? '커넥터 오류',
+      code: entry.error?.code ?? 'UPSTREAM',
+    })
     return
   }
 
@@ -749,7 +821,11 @@ async function handle(req, res) {
 
 loadState()
 cleanExpiredPairings()
-setInterval(cleanExpiredPairings, 60_000).unref?.()
+cleanResults()
+setInterval(() => {
+  cleanExpiredPairings()
+  cleanResults()
+}, 60_000).unref?.()
 
 const server = createServer((req, res) => {
   handle(req, res).catch((error) => {

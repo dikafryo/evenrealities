@@ -165,11 +165,63 @@ npx evenhub qr --url "http://192.168.123.100:5174"
 ### `.ehpk`로 배포할 때
 
 - `app.json`의 네트워크 화이트리스트에 **릴레이 도메인**을 추가합니다.
-  (예: `https://relay.example.com` — 와일드카드 불가)
-- 앱이 릴레이를 직접 호출하려면 빌드 시 `VITE_NOTEBOOK_API=https://relay.example.com`을 줍니다.
-  같은 도메인에서 `/api`로 리버스 프록시해도 됩니다.
-- `npm run pack` → `even-notebooklm.ehpk`
+  (예: `https://www.sw4u.kr` — 와일드카드 불가)
+- 앱이 릴레이를 직접 호출하려면 빌드 시 `VITE_NOTEBOOK_API=https://www.sw4u.kr/notebooklm-api`를 줍니다.
+- `VITE_NOTEBOOK_API=... npm run pack` → `even-notebooklm.ehpk`
 - `.ehpk`에는 세션·토큰·서버 설정이 들어가지 않습니다. 연결 토큰은 실행 후 localStorage에만 저장됩니다.
+
+이 서버에 배포한 예:
+
+```bash
+# 릴레이 (172.18.0.1:8788 → NPM/nginx가 https://www.sw4u.kr/notebooklm-api 로 노출)
+docker run -d --name even-notebooklm-relay --restart unless-stopped \
+  -p 172.18.0.1:8788:8788 \
+  -v /var/services/web/apps/evenrealities/notebooklm/server:/app/server:ro \
+  -v even-notebooklm-relay-state:/state \
+  -e HOST=0.0.0.0 -e PORT=8788 \
+  -e PUBLIC_URL=https://www.sw4u.kr/notebooklm-api \
+  -e RELAY_STATE_FILE=/state/relay-state.json \
+  node:24-alpine node /app/server/relay.mjs
+
+# 앱 빌드
+VITE_NOTEBOOK_API=https://www.sw4u.kr/notebooklm-api npm run pack
+```
+
+nginx `www.sw4u.kr` 블록에 추가한 location:
+
+```nginx
+location /notebooklm-api/ {
+    proxy_pass http://172.18.0.1:8788/;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_read_timeout 60s;
+    proxy_send_timeout 60s;
+    proxy_buffering off;
+}
+```
+
+릴레이 코드를 바꾼 뒤에는 `docker restart even-notebooklm-relay`로 반영합니다.
+상태 볼륨(`even-notebooklm-relay-state`)에는 해시된 토큰만 있으므로 삭제하지 않아도 됩니다.
+
+### Even Hub 업로드
+
+```bash
+./node_modules/.bin/evenhub login      # 최초 1회, 브라우저/이메일 인증
+
+./node_modules/.bin/evenhub create even-notebooklm.ehpk \
+  --package-id com.dikafryo.evennotebooklm \
+  --name "Even NotebookLM" \
+  --tagline "내 NotebookLM 자료에 질문하고 안경에서 근거와 함께 보기" \
+  --description-file assets/store-description.md \
+  --icon assets/icon-24.png
+```
+
+- 아이콘은 24×24 PNG여야 하고, 보이는 픽셀은 모두 불투명 `#F4F4F4`, 2×2 블록으로 묶여야 합니다.
+- `create`는 앱과 초기 Draft 빌드를 만듭니다. 공개 전환은 Even Hub 포털에서 합니다.
+- 비공개 테스트는 `evenhub promote <version> --to beta` 후 `evenhub testers add <email>`.
+- 새 빌드는 `evenhub upload even-notebooklm.ehpk -m "변경 내용"`.
 
 ---
 
@@ -208,10 +260,13 @@ npx evenhub qr --url "http://192.168.123.100:5174"
 | `GET` | `/connector/jobs` | 커넥터 Bearer | long-poll (25초) |
 | `POST` | `/connector/result` | 커넥터 Bearer | 작업 결과 |
 | `GET` | `/notebooks` | 앱 Bearer | 노트북 목록 |
-| `POST` | `/ask` | 앱 Bearer | `{ notebookId, question }` |
+| `POST` | `/ask` | 앱 Bearer | `202 { status: pending, jobId }` |
+| `GET` | `/ask/:jobId` | 앱 Bearer | `{ status: pending\|done\|error, ... }` |
 | `POST` | `/unlink` | 앱 Bearer | 연결 해제 |
 | `GET` | `/health` | — | `{ ok, relay, mock, connectors }` |
 
+- `/ask`는 작업을 큐에 넣고 즉시 `jobId`를 돌려줍니다. 앱은 `/ask/:jobId`를 짧게 폴링하므로
+  프록시의 긴 응답 타임아웃에 의존하지 않습니다. 결과는 5분간 보관됩니다.
 - 릴레이는 Google 세션을 저장하지 않습니다. 상태 파일에는 **해시된 토큰과 페어링 코드**만 남습니다.
 - 질문/답변은 메모리에서 중계되며 질문 본문은 로그에 남기지 않습니다(길이만).
 - 페어링 코드는 10분·1회용, `/pair`와 `/connector/attach`는 IP당 분당 10회로 제한합니다.

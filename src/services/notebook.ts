@@ -89,6 +89,26 @@ type ErrorBody = {
   code?: string
 }
 
+type AskBody = {
+  answer?: string
+  citations?: Array<{
+    sourceId?: string
+    source_id?: string
+    title?: string
+    citationNumber?: number
+    citation_number?: number
+    citedText?: string
+    cited_text?: string
+    score?: number
+  }>
+  provider?: string
+  elapsedMs?: number
+  conversationId?: string
+  turnNumber?: number
+  status?: string
+  jobId?: string
+} & ErrorBody
+
 const TOKEN_KEY = 'even-notebooklm:link:v1'
 
 function readToken(): string {
@@ -140,7 +160,10 @@ export class HttpNotebookBackend implements NotebookBackend {
   readonly id = 'notebooklm-relay'
   private token: string
 
-  constructor(private readonly baseUrl: string) {
+  constructor(
+    private readonly baseUrl: string,
+    private readonly pollIntervalMs = 800,
+  ) {
     this.token = readToken()
   }
 
@@ -258,48 +281,52 @@ export class HttpNotebookBackend implements NotebookBackend {
         method: 'POST',
         headers: this.headers(),
         body: JSON.stringify({ notebookId, question }),
-        signal: AbortSignal.timeout(150000),
+        signal: AbortSignal.timeout(20000),
       })
     } catch {
       throw new NotebookError('릴레이에 연결할 수 없습니다. 주소와 네트워크를 확인하세요.', 'NETWORK')
     }
 
-    const body = (await response.json().catch(() => ({}))) as {
-      answer?: string
-      citations?: Array<{
-        sourceId?: string
-        source_id?: string
-        title?: string
-        citationNumber?: number
-        citation_number?: number
-        citedText?: string
-        cited_text?: string
-        score?: number
-      }>
-      provider?: string
-      elapsedMs?: number
-      conversationId?: string
-      turnNumber?: number
-    } & ErrorBody
+    const body = (await response.json().catch(() => ({}))) as AskBody
     if (!response.ok) throw this.fail(response.status, body)
 
-    const answer = typeof body.answer === 'string' ? body.answer : ''
-    if (!answer.trim()) throw new NotebookError('NotebookLM이 빈 답변을 돌려줬습니다.', 'UPSTREAM')
+    // Full answer (mock relay, or a future synchronous path).
+    if (typeof body.answer === 'string' && body.answer.trim()) return parseAskBody(body)
 
-    return {
-      answer,
-      citations: (body.citations ?? []).map((item, index) => ({
-        number: item.citationNumber ?? item.citation_number ?? index + 1,
-        sourceId: String(item.sourceId ?? item.source_id ?? ''),
-        title: String(item.title ?? ''),
-        text: String(item.citedText ?? item.cited_text ?? ''),
-        score: item.score,
-      })),
-      provider: body.provider ?? 'notebooklm',
-      elapsedMs: body.elapsedMs ?? 0,
-      conversationId: body.conversationId,
-      turnNumber: body.turnNumber,
+    // Real relay: 202 + job id, then short polls so no proxy holds a long request.
+    if (body.jobId) return this.pollAsk(String(body.jobId))
+    throw new NotebookError('릴레이가 작업을 시작하지 못했습니다.', 'UPSTREAM')
+  }
+
+  private async pollAsk(jobId: string): Promise<AskResponse> {
+    const deadline = Date.now() + 150_000
+    while (Date.now() < deadline) {
+      await delay(this.pollIntervalMs)
+
+      let response: Response
+      try {
+        response = await fetch(this.url(`/ask/${jobId}`), {
+          headers: this.headers(),
+          signal: AbortSignal.timeout(15000),
+        })
+      } catch {
+        throw new NotebookError('릴레이에 연결할 수 없습니다. 주소와 네트워크를 확인하세요.', 'NETWORK')
+      }
+
+      const body = (await response.json().catch(() => ({}))) as AskBody
+      if (response.status === 404) {
+        throw new NotebookError('작업이 만료되었습니다. 다시 질문하세요.', 'TIMEOUT')
+      }
+      if (!response.ok) throw this.fail(response.status, body)
+      if (body.status === 'done') return parseAskBody(body)
+      if (body.status === 'error') {
+        throw relayErrorMessage(body.code ?? 'UPSTREAM', 502, body)
+      }
+      if (body.status === 'expired') {
+        throw new NotebookError('작업이 만료되었습니다. 다시 질문하세요.', 'TIMEOUT')
+      }
     }
+    throw new NotebookError('응답 시간이 초과되었습니다. 다시 시도하세요.', 'TIMEOUT')
   }
 
   private fail(status: number, body: ErrorBody): NotebookError {
@@ -324,6 +351,26 @@ export class HttpNotebookBackend implements NotebookBackend {
 
   private url(path: string): string {
     return `${this.baseUrl.replace(/\/$/, '')}${path}`
+  }
+}
+
+function parseAskBody(body: AskBody): AskResponse {
+  const answer = typeof body.answer === 'string' ? body.answer : ''
+  if (!answer.trim()) throw new NotebookError('NotebookLM이 빈 답변을 돌려줬습니다.', 'UPSTREAM')
+
+  return {
+    answer,
+    citations: (body.citations ?? []).map((item, index) => ({
+      number: item.citationNumber ?? item.citation_number ?? index + 1,
+      sourceId: String(item.sourceId ?? item.source_id ?? ''),
+      title: String(item.title ?? ''),
+      text: String(item.citedText ?? item.cited_text ?? ''),
+      score: item.score,
+    })),
+    provider: body.provider ?? 'notebooklm',
+    elapsedMs: body.elapsedMs ?? 0,
+    conversationId: body.conversationId,
+    turnNumber: body.turnNumber,
   }
 }
 

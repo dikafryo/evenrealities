@@ -10,6 +10,7 @@
       "name": "network",
       "desc": "Pairs with your own NotebookLM relay and runs a connector on your PC; shows the grounded answer on the glasses.",
       "whitelist": [
+        "https://www.sw4u.kr",
         "http://vm1.taila677f1.ts.net:5174",
         "http://100.127.89.84:5174",
         "http://192.168.123.100:5174",

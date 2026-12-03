@@ -53,6 +53,43 @@ describe('HttpNotebookBackend', () => {
     expect((askCall?.[1]?.headers as Record<string, string>).Authorization).toBe('Bearer tok-123')
   })
 
+  it('polls an async job until the connector answers', async () => {
+    let polls = 0
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/ask') && init?.method === 'POST') {
+        return jsonResponse({ status: 'pending', jobId: 'a'.repeat(24) }, 202)
+      }
+      polls += 1
+      if (polls === 1) return jsonResponse({ status: 'pending' })
+      return jsonResponse({
+        status: 'done',
+        answer: '폴링 답 [1]',
+        citations: [{ citation_number: 1, source_id: 'src', cited_text: '근거' }],
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const backend = new HttpNotebookBackend('http://relay', 1)
+    backend.link('tok')
+    const result = await backend.ask('nb', '질문')
+    expect(result.answer).toBe('폴링 답 [1]')
+    expect(polls).toBe(2)
+  })
+
+  it('surfaces a connector error from a polled job', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/ask') && init?.method === 'POST') {
+        return jsonResponse({ status: 'pending', jobId: 'b'.repeat(24) }, 202)
+      }
+      return jsonResponse({ status: 'error', error: '커넥터 PC 세션 없음', code: 'AUTH_REQUIRED' })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const backend = new HttpNotebookBackend('http://relay', 1)
+    backend.link('tok')
+    await expect(backend.ask('nb', '질문')).rejects.toMatchObject({ code: 'AUTH_REQUIRED' })
+  })
+
   it('clears the token when the relay rejects it', async () => {
     vi.stubGlobal(
       'fetch',
