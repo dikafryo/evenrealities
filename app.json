@@ -2,7 +2,7 @@
   "package_id": "com.dikafryo.evennotebooklm",
   "edition": "202601",
   "name": "Even NotebookLM",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "min_sdk_version": "0.0.16",
   "entrypoint": "index.html",
   "permissions": [
@@ -10,11 +10,7 @@
       "name": "network",
       "desc": "Pairs with your own NotebookLM relay and runs a connector on your PC; shows the grounded answer on the glasses.",
       "whitelist": [
-        "https://even.sw4u.kr",
-        "http://vm1.taila677f1.ts.net:5174",
-        "http://100.127.89.84:5174",
-        "http://192.168.123.100:5174",
-        "http://192.168.123.100:8788"
+        "https://even.sw4u.kr"
       ]
     }
   ],

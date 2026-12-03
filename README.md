@@ -162,6 +162,24 @@ npx evenhub qr --url "http://192.168.123.100:5174"
 - Tailscale: `npx evenhub qr --url "http://vm1.taila677f1.ts.net:5174"`.
   `vite.config.ts`의 `allowedHosts`에 ts.net 이름이 등록되어 있습니다.
 
+> 프로덕션 `app.json`은 `https://even.sw4u.kr`만 허용합니다. 위 QR 개발은 개발용
+> 화이트리스트가 있는 별도 빌드에서만 동작합니다. 안경 테스트는 아래 베타 설치를 쓰세요.
+
+### 베타 앱으로 안경에서 테스트
+
+1. Even Hub 테스터 초대를 수락합니다(`evenhub testers` 상태가 `Active`).
+2. 폰의 Even 앱 → Even Hub → **Even NotebookLM** 베타 빌드를 설치합니다.
+3. 맥에서 커넥터를 실행합니다.
+   ```bash
+   cd evenrealities
+   npm run login        # 아직 안 했다면
+   npm run connector -- --relay https://even.sw4u.kr/notebooklm --code <앱에 뜬 코드>
+   ```
+4. 앱에서 노트북을 고르고 질문하면 안경에 답변과 출처가 표시됩니다.
+
+커넥터가 꺼지면 앱은 `OFFLINE`이 됩니다. `npm run connector`만 다시 실행하면
+저장된 토큰으로 재연결됩니다.
+
 ### `.ehpk`로 배포할 때
 
 - `app.json`의 네트워크 화이트리스트에 **릴레이 도메인**을 추가합니다.
