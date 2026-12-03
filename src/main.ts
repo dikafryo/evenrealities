@@ -20,6 +20,7 @@ async function boot(): Promise<void> {
   if (import.meta.hot) {
     import.meta.hot.dispose(() => {
       unmountPanel()
+      controller.dispose()
       app.dispose()
     })
   }

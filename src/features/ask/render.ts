@@ -21,7 +21,8 @@ const COLUMNS = LINE.columns(SCREEN.width)
 const MAX_BODY = 980
 
 export function headerText(state: AskState): string {
-  const title = state.notebooks.find((item) => item.id === state.notebookId)?.title ?? 'NO NOTEBOOK'
+  const fallback = state.link === 'online' ? 'NO NOTEBOOK' : 'EVEN NOTEBOOKLM'
+  const title = state.notebooks.find((item) => item.id === state.notebookId)?.title ?? fallback
   const status = statusText(state)
   const width = Math.max(6, COLUMNS - status.length - 1)
   const left = truncateVisual(title, width)
@@ -31,6 +32,8 @@ export function headerText(state: AskState): string {
 
 function statusText(state: AskState): string {
   if (state.proxyDown) return 'OFFLINE'
+  if (state.link === 'unknown' || state.link === 'waiting' || state.link === 'unlinked') return 'LINK'
+  if (state.link === 'offline') return 'OFFLINE'
   if (state.authMissing) return 'NO AUTH'
   if (state.cliMissing) return 'NO CLI'
   if (state.setupError) return 'ERROR'
@@ -48,6 +51,44 @@ function statusText(state: AskState): string {
 }
 
 export function answerText(state: AskState): string {
+  if (state.link === 'waiting') {
+    return clip(
+      `폰에서 NotebookLM 연결을 완료하세요.\n\n` +
+        (state.pairCode ? `코드: ${state.pairCode}\n\n` : '') +
+        'PC에서 연결 명령을 실행하면\n이 화면이 자동으로 바뀝니다.',
+    )
+  }
+
+  if (state.link === 'unlinked' || state.link === 'unknown') {
+    return clip(
+      state.pairError
+        ? '연결 코드가 만료되었거나\n발급에 실패했습니다.\n\n폰에서 새 코드를 받으세요.'
+        : '폰에서 연결 코드를 받는 중입니다...\n\n잠시만 기다려 주세요.',
+    )
+  }
+
+  if (state.link === 'offline') {
+    return clip(
+      '커넥터가 꺼져 있습니다.\n\n' +
+        'PC에서 connector를 실행한 뒤\n폰에서 다시 확인하세요.\n\n' +
+        '연결 코드가 만료됐다면\n폰에서 새 코드를 받으세요.',
+    )
+  }
+
+  if (state.authMissing) {
+    return clip(
+      '커넥터 PC의 NotebookLM 세션이 없습니다.\n\n' +
+        'PC에서 npm run login을 실행한 뒤\n폰에서 다시 확인하세요.',
+    )
+  }
+
+  if (state.cliMissing) {
+    return clip(
+      '커넥터 PC에 notebooklm CLI가 없습니다.\n\n' +
+        'notebooklm-py를 설치한 뒤\nconnector를 다시 실행하세요.',
+    )
+  }
+
   if (state.status === 'loading') {
     return '자료를 조회하고\n답변을 정리하는 중입니다...'
   }
@@ -75,6 +116,10 @@ export function answerText(state: AskState): string {
 }
 
 export function footerText(state: AskState): string {
+  if (state.link === 'waiting') return '폰에서 연결 코드 확인'
+  if (state.link === 'unlinked') return '폰에서 연결 준비 중'
+  if (state.link === 'offline') return '폰에서 다시 확인'
+  if (state.authMissing || state.cliMissing) return '폰에서 로그인 안내 확인'
   if (state.status === 'loading') return '조회 중...   Double-tap: exit'
   if (state.status === 'error') return 'Tap: retry   Double-tap: exit'
   if (state.status === 'done' && state.citations.length > 0) {

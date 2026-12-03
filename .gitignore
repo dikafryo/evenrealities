@@ -10,3 +10,6 @@ shots/
 .env.*.local
 .DS_Store
 proxy.log
+
+# relay runtime state
+server/.relay-state.json

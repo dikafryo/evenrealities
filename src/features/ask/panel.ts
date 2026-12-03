@@ -1,9 +1,9 @@
 /**
  * Phone-side companion UI, rendered in the same WebView as the plugin.
  *
- * On the phone this fills the screen; in the mock preview it sits beside the
- * simulated glasses. It is a controller, not a second display: everything it
- * produces is also pushed to the glasses.
+ * First run is a pairing screen: the relay issues a one-time code, the user
+ * runs the connector on their own PC, and this panel switches to the ask UI.
+ * No NotebookLM credential is ever entered here.
  */
 
 import './panel.css'
@@ -13,6 +13,7 @@ import { state, subscribe, update } from './state'
 const MAX_QUESTION = 1500
 const PLACEHOLDER = '예: 이 자료에서 3분기 매출이 줄어든 이유를 정리해 줘.'
 const ANSWER_PLACEHOLDER = '질문을 보내면 NotebookLM의 근거 있는 답변이 여기에 표시됩니다.'
+const CONNECTOR_FALLBACK = 'npm run connector'
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag)
@@ -30,12 +31,60 @@ export function mountCompanionPanel(host: HTMLElement, controller: AskController
   const titles = el('div', 'nb-titles')
   titles.append(
     el('h1', undefined, 'Even NotebookLM'),
-    el('p', undefined, '질문하면 내 노트북 자료에서 근거를 찾아 안경에 정리합니다'),
+    el('p', undefined, '내 PC의 커넥터를 통해 NotebookLM 자료에서 답을 찾아 안경에 정리합니다'),
   )
-  const badge = el('span', 'nb-badge', 'LIVE')
+  const badge = el('span', 'nb-badge', 'LINK')
   head.append(titles, badge)
 
   const notices = el('div', 'nb-notices')
+
+  // ---------------------------------------------------------------- pairing
+
+  const connect = el('section', 'nb-connect')
+  const connectHead = el('div', 'nb-connect-head')
+  connectHead.append(el('h2', undefined, 'NotebookLM 연결'), el('span', 'nb-connect-state', '대기 중'))
+  const connectHelp = el(
+    'p',
+    'nb-connect-help',
+    'PC에서 아래 명령을 실행하면 이 앱과 연결됩니다. Google 로그인은 앱이 아니라 그 PC에서 합니다.',
+  )
+  const codeBox = el('div', 'nb-code', '····-····')
+  const commandBox = el('div', 'nb-command')
+  const commandText = el('code', undefined, CONNECTOR_FALLBACK)
+  const commandCopy = el('button', 'nb-command-copy', '복사')
+  commandCopy.type = 'button'
+  commandBox.append(commandText, commandCopy)
+  const localDetails = el('details', 'nb-local')
+  localDetails.append(el('summary', undefined, '이 서버에서 직접 실행하기'))
+  const localCommand = el('code', 'nb-local-command', CONNECTOR_FALLBACK)
+  localDetails.append(localCommand)
+  const connectNote = el(
+    'p',
+    'nb-connect-note',
+    '연결 코드는 10분간 유효합니다. 커넥터가 켜져 있는 동안에만 질문할 수 있습니다.',
+  )
+  const why = el('details', 'nb-why')
+  why.append(
+    el('summary', undefined, '왜 앱 안에서 Google 로그인을 못 하나요?'),
+    el(
+      'p',
+      undefined,
+      'NotebookLM은 공개 API가 없고 Google 웹 세션 쿠키가 필요합니다. Even 플러그인은 폰의 WebView에서 도는 웹앱이라 Google 로그인 창의 쿠키를 읽을 수 없습니다. 그래서 로그인은 각자 PC의 커넥터에서 하고, 앱은 릴레이를 통해 그 커넥터에 질문만 전달합니다.',
+    ),
+  )
+  const connectActions = el('div', 'nb-connect-actions')
+  const newCodeButton = el('button', 'nb-primary', '새 코드 받기')
+  newCodeButton.type = 'button'
+  const retryButton = el('button', 'nb-ghost', '다시 확인')
+  retryButton.type = 'button'
+  const unlinkButton = el('button', 'nb-ghost', '연결 해제')
+  unlinkButton.type = 'button'
+  connectActions.append(newCodeButton, retryButton, unlinkButton)
+  connect.append(connectHead, connectHelp, codeBox, commandBox, localDetails, connectNote, why, connectActions)
+
+  // ---------------------------------------------------------------- work area
+
+  const work = el('div', 'nb-work')
 
   const notebookRow = el('div', 'nb-notebook')
   const notebookLabel = el('label', 'nb-select')
@@ -87,14 +136,17 @@ export function mountCompanionPanel(host: HTMLElement, controller: AskController
   const recentList = el('div', 'nb-recent-list')
   recentSection.append(recentList)
 
-  const foot = el(
-    'p',
-    'nb-foot',
-    '안경: 본문 스크롤 · 탭=출처 · 길게 누르기=다시 질문 · 더블탭=종료',
-  )
+  work.append(notebookRow, field, actions, card, error, recentSection)
 
-  root.append(head, notices, notebookRow, field, actions, card, error, recentSection, foot)
+  const foot = el('p', 'nb-foot', '안경: 본문 스크롤 · 탭=출처 · 길게 누르기=다시 질문 · 더블탭=종료')
+  const disconnectLink = el('button', 'nb-disconnect', '연결 해제')
+  disconnectLink.type = 'button'
+  foot.append(' ', disconnectLink)
+
+  root.append(head, notices, connect, work, foot)
   host.append(root)
+
+  // ---------------------------------------------------------------- events
 
   textarea.addEventListener('input', () => {
     update({ question: textarea.value })
@@ -105,7 +157,7 @@ export function mountCompanionPanel(host: HTMLElement, controller: AskController
   })
 
   refreshButton.addEventListener('click', () => {
-    void controller.refresh().then(() => controller.push())
+    void controller.refresh()
   })
 
   primary.addEventListener('click', () => {
@@ -123,6 +175,26 @@ export function mountCompanionPanel(host: HTMLElement, controller: AskController
     void copyAnswer()
   })
 
+  newCodeButton.addEventListener('click', () => {
+    void controller.newPairCode()
+  })
+
+  retryButton.addEventListener('click', () => {
+    void controller.refresh()
+  })
+
+  unlinkButton.addEventListener('click', () => {
+    void controller.unlink()
+  })
+
+  disconnectLink.addEventListener('click', () => {
+    if (window.confirm('NotebookLM 연결을 해제할까요? PC의 커넥터도 중지됩니다.')) void controller.unlink()
+  })
+
+  commandCopy.addEventListener('click', () => {
+    void copyText(state.pairCommand || state.pairLocalCommand || localCommand.textContent || CONNECTOR_FALLBACK, commandCopy)
+  })
+
   textarea.addEventListener('keydown', (event) => {
     if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
       event.preventDefault()
@@ -131,22 +203,8 @@ export function mountCompanionPanel(host: HTMLElement, controller: AskController
   })
 
   async function copyAnswer(): Promise<void> {
-    const text = state.answer
-    if (!text) return
-    try {
-      await navigator.clipboard.writeText(text)
-    } catch {
-      const helper = el('textarea')
-      helper.value = text
-      document.body.append(helper)
-      helper.select()
-      document.execCommand('copy')
-      helper.remove()
-    }
-    copyButton.textContent = '복사됨'
-    window.setTimeout(() => {
-      copyButton.textContent = '복사'
-    }, 1200)
+    if (!state.answer) return
+    await copyText(state.answer, copyButton)
   }
 
   function renderCitations(): void {
@@ -199,28 +257,26 @@ export function mountCompanionPanel(host: HTMLElement, controller: AskController
     if (state.proxyDown) {
       return {
         tone: 'error',
-        text: 'NotebookLM 프록시에 연결할 수 없습니다. 서버에서 `npm run proxy`를 실행한 뒤 새로고침하세요.',
+        text: '릴레이에 연결할 수 없습니다. 서버 주소와 네트워크를 확인하세요.',
       }
     }
     if (state.authMissing) {
       return {
         tone: 'warn',
-        text: 'NotebookLM 세션이 없습니다. 서버에서 `npm run login`을 실행하거나 storage_state.json을 ~/.notebooklm/profiles/default/에 복사하세요.',
+        text: '커넥터 PC에 NotebookLM 세션이 없습니다. 그 PC에서 `npm run login`을 실행한 뒤 다시 확인하세요.',
       }
     }
     if (state.cliMissing) {
       return {
-        tone: 'error',
-        text: '서버에 notebooklm CLI가 없습니다. `uv venv .venv && uv pip install --python .venv/bin/python notebooklm-py`를 실행하세요.',
+        tone: 'warn',
+        text: '커넥터 PC에 notebooklm CLI가 없습니다. notebooklm-py를 설치한 뒤 connector를 다시 실행하세요.',
       }
     }
-    if (state.setupError) {
-      return { tone: 'error', text: state.setupError }
-    }
+    if (state.setupError) return { tone: 'error', text: state.setupError }
     if (state.mockMode) {
-      return { tone: 'warn', text: 'MOCK 응답입니다. 실제 NotebookLM을 쓰려면 프록시를 `npm run proxy`로 실행하세요.' }
+      return { tone: 'warn', text: 'MOCK 응답입니다. 실제 NotebookLM을 쓰려면 릴레이와 커넥터를 실행하세요.' }
     }
-    if (state.notebooks.length === 0 && state.booted && state.status !== 'loading') {
+    if (state.link === 'online' && state.notebooks.length === 0 && state.booted && state.status !== 'loading') {
       return { tone: 'warn', text: '이 계정에 노트북이 없습니다. NotebookLM에서 자료를 넣은 노트북을 먼저 만드세요.' }
     }
     return null
@@ -228,36 +284,90 @@ export function mountCompanionPanel(host: HTMLElement, controller: AskController
 
   function sync(): void {
     root.dataset.status = state.status
+    root.dataset.link = state.link
     root.dataset.mock = String(Boolean(state.mockMode))
 
     const loading = state.status === 'loading'
+    const online = state.link === 'online'
+    const waiting = state.link === 'waiting'
+    const offline = state.link === 'offline'
+
     badge.textContent = state.proxyDown
       ? 'OFFLINE'
-      : state.authMissing
-        ? 'NO AUTH'
-        : state.cliMissing
-          ? 'NO CLI'
-          : state.setupError
-            ? 'ERROR'
-            : state.mockMode
-              ? 'MOCK'
-              : loading
-                ? 'ASKING'
-                : 'LIVE'
+      : state.link === 'waiting'
+        ? 'CODE'
+        : state.link === 'unlinked'
+          ? 'LINK'
+          : offline
+            ? 'OFFLINE'
+            : state.authMissing
+              ? 'NO AUTH'
+              : state.cliMissing
+                ? 'NO CLI'
+                : state.setupError
+                  ? 'ERROR'
+                  : state.mockMode
+                    ? 'MOCK'
+                    : loading
+                      ? 'ASKING'
+                      : 'LIVE'
     badge.dataset.tone =
-      state.proxyDown || state.authMissing || state.cliMissing || state.setupError
+      state.proxyDown || offline || state.authMissing || state.cliMissing || state.setupError
         ? 'bad'
-        : state.mockMode
+        : state.mockMode || state.link !== 'online'
           ? 'warn'
           : 'ok'
 
     const note = notice()
     notices.textContent = ''
     notices.hidden = !note
-    if (note) {
-      const box = el('p', `nb-notice nb-notice-${note.tone}`, note.text)
-      notices.append(box)
+    if (note) notices.append(el('p', `nb-notice nb-notice-${note.tone}`, note.text))
+
+    // Pairing card
+    connect.hidden = online
+    if (!online) {
+      connectHead.querySelector('.nb-connect-state')!.textContent = waiting
+        ? '연결 대기 중'
+        : offline
+          ? '커넥터 오프라인'
+          : '연결 준비 중'
+
+      codeBox.hidden = !waiting
+      if (waiting) codeBox.textContent = state.pairCode ?? '····-····'
+
+      connectHelp.textContent = waiting
+        ? 'PC에서 아래 명령을 실행하면 이 앱과 연결됩니다. Google 로그인은 앱이 아니라 그 PC에서 합니다.'
+        : offline
+          ? '연결은 되어 있지만 커넥터가 꺼져 있습니다. PC에서 connector를 다시 실행하세요.'
+          : '연결 코드를 받는 중입니다. 잠시만 기다려 주세요.'
+
+      const command = state.pairCommand || state.pairLocalCommand || ''
+      commandBox.hidden = !waiting || !command
+      commandText.textContent = command || CONNECTOR_FALLBACK
+      localDetails.hidden = !waiting || !state.pairLocalCommand || state.pairLocalCommand === command
+      localCommand.textContent = state.pairLocalCommand ?? CONNECTOR_FALLBACK
+
+      connectNote.hidden = !waiting && !offline
+      connectNote.textContent = waiting
+        ? '연결 코드는 10분간 유효합니다. 커넥터가 켜져 있는 동안에만 질문할 수 있습니다.'
+        : '커넥터를 다시 켠 뒤 "다시 확인"을 누르세요. 코드가 만료됐다면 "새 코드 받기"를 누르세요.'
+
+      newCodeButton.hidden = false
+      newCodeButton.textContent = waiting ? '코드 다시 받기' : '새 코드 받기'
+      retryButton.hidden = !offline
+      unlinkButton.hidden = !offline
+
+      if (state.pairError) {
+        connectNote.hidden = false
+        connectNote.textContent = state.pairError
+        connectNote.dataset.tone = 'bad'
+      } else {
+        delete connectNote.dataset.tone
+      }
     }
+
+    // Ask UI
+    work.hidden = !online
 
     const ids = state.notebooks.map((item) => `${item.id}:${item.title}`).join('\n')
     if (notebookSelect.dataset.ids !== ids) {
@@ -283,7 +393,7 @@ export function mountCompanionPanel(host: HTMLElement, controller: AskController
       loading ||
       state.question.trim().length === 0 ||
       !state.notebookId ||
-      Boolean(state.proxyDown || state.authMissing || state.cliMissing)
+      Boolean(state.authMissing || state.cliMissing)
     primary.textContent = loading ? '자료를 찾는 중…' : '질문하기'
     clearButton.disabled = loading || (state.question.length === 0 && state.answer.length === 0)
 
@@ -315,10 +425,29 @@ export function mountCompanionPanel(host: HTMLElement, controller: AskController
 
     error.hidden = !state.error
     error.textContent = state.error ?? ''
+    disconnectLink.hidden = !online || Boolean(state.mockMode)
   }
 
   const unsubscribe = subscribe(sync)
   sync()
 
   return unsubscribe
+}
+
+async function copyText(text: string, button: HTMLButtonElement): Promise<void> {
+  const label = button.textContent
+  try {
+    await navigator.clipboard.writeText(text)
+  } catch {
+    const helper = document.createElement('textarea')
+    helper.value = text
+    document.body.append(helper)
+    helper.select()
+    document.execCommand('copy')
+    helper.remove()
+  }
+  button.textContent = '복사됨'
+  window.setTimeout(() => {
+    button.textContent = label ?? '복사'
+  }, 1200)
 }

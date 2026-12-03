@@ -1,9 +1,10 @@
 /**
- * Orchestrates a NotebookLM query: phone panel -> proxy -> glasses.
+ * Orchestrates a NotebookLM query through the relay: phone panel -> relay ->
+ * user's connector -> glasses.
  *
- * Display updates are in-place text upgrades (no page rebuild), so the glasses
- * never flicker between results. A new ask always returns to the root answer
- * page, even if the user was browsing citations.
+ * The app starts unconfigured. On first run it asks the relay for a pairing
+ * code, shows the connector command, and waits. The relay token is the only
+ * credential stored, and it maps to the user's own connector.
  */
 
 import type { EvenApp } from '../../core/app'
@@ -24,6 +25,8 @@ export class AskController {
   private requestId = 0
   private lastQuestion = ''
   private readonly pushed = new Map<number, string>()
+  private pairTimer: ReturnType<typeof setTimeout> | null = null
+  private disposed = false
 
   constructor(
     private readonly app: EvenApp,
@@ -34,53 +37,207 @@ export class AskController {
     return this.backend.id
   }
 
-  /** Boot probe: proxy health + notebook list. */
   async init(): Promise<void> {
     await this.refresh()
-    await this.push()
   }
 
   async refresh(): Promise<void> {
-    const [health, notebooks] = await Promise.allSettled([
-      this.backend.health(),
-      this.backend.listNotebooks(),
-    ])
+    const health = await this.backend.health()
+    if (this.disposed) return
+    update({ mockMode: health.mock, proxyDown: !health.relay && !health.mock })
 
-    const healthValue = health.status === 'fulfilled' ? health.value : null
+    if (health.mock) {
+      update({ link: 'online', booted: true, proxyDown: false, setupError: undefined })
+      await this.loadNotebooks()
+      await this.push()
+      return
+    }
+
+    if (!health.relay) {
+      update({
+        link: 'offline',
+        proxyDown: true,
+        booted: true,
+        setupError: '릴레이에 연결할 수 없습니다. 서버 주소와 네트워크를 확인하세요.',
+      })
+      await this.push()
+      return
+    }
+
+    if (!this.backend.hasToken()) {
+      if (state.link === 'waiting' && state.pairId) {
+        await this.pollPair()
+        return
+      }
+      await this.startPairing()
+      return
+    }
+
+    await this.loadNotebooks()
+    await this.push()
+  }
+
+  /**
+   * Requests a new pairing code and starts polling. The connector attaches with
+   * that code and the relay hands the app a bearer token once.
+   */
+  async startPairing(): Promise<void> {
+    this.clearPairTimer()
     update({
-      mockMode: healthValue?.mock ?? false,
-      authMissing: healthValue?.auth === 'missing',
+      link: 'unlinked',
+      pairId: undefined,
+      pairCode: undefined,
+      pairCommand: undefined,
+      pairLocalCommand: undefined,
+      pairExpiresAt: undefined,
+      pairError: undefined,
+      notebooks: [],
+      answer: '',
+      digest: '',
+      citations: [],
+      status: 'idle',
+      error: undefined,
+      authMissing: false,
+      cliMissing: false,
+      setupError: undefined,
     })
+    await this.push()
 
-    if (notebooks.status === 'fulfilled') {
-      const list = notebooks.value
+    try {
+      const info = await this.backend.pair()
+      if (this.disposed) return
+      update({
+        link: 'waiting',
+        pairId: info.pairId,
+        pairCode: info.code,
+        pairCommand: info.command,
+        pairLocalCommand: info.localCommand,
+        pairExpiresAt: info.expiresAt,
+        booted: true,
+      })
+      this.schedulePairPoll(0)
+    } catch (error) {
+      if (this.disposed) return
+      update({
+        link: 'unlinked',
+        booted: true,
+        pairError: error instanceof Error ? error.message : '연결 코드를 받지 못했습니다.',
+        proxyDown: error instanceof NotebookError && error.code === 'NETWORK',
+      })
+    }
+    await this.push()
+  }
+
+  private schedulePairPoll(delay: number): void {
+    this.clearPairTimer()
+    this.pairTimer = setTimeout(() => {
+      this.pairTimer = null
+      void this.pollPair()
+    }, delay)
+  }
+
+  private clearPairTimer(): void {
+    if (this.pairTimer !== null) {
+      clearTimeout(this.pairTimer)
+      this.pairTimer = null
+    }
+  }
+
+  private async pollPair(): Promise<void> {
+    const pairId = state.pairId
+    if (!pairId || this.disposed) return
+
+    if (state.pairExpiresAt && Date.now() > state.pairExpiresAt) {
+      update({ link: 'unlinked', pairError: '코드가 만료되었습니다. 새 코드를 받으세요.' })
+      await this.push()
+      return
+    }
+
+    try {
+      const status = await this.backend.pairStatus(pairId)
+      if (this.disposed) return
+
+      if (status.status === 'connected') {
+        this.backend.link(status.token)
+        update({
+          link: 'online',
+          pairId: undefined,
+          pairCode: undefined,
+          pairCommand: undefined,
+          pairLocalCommand: undefined,
+          pairExpiresAt: undefined,
+          pairError: undefined,
+          proxyDown: false,
+          authMissing: false,
+          cliMissing: false,
+          setupError: undefined,
+          booted: true,
+        })
+        // The connector may still be opening its long-poll; retry briefly.
+        for (let attempt = 0; attempt < 4; attempt += 1) {
+          await this.loadNotebooks()
+          if (state.link !== 'offline' || state.proxyDown) break
+          await sleep(700)
+        }
+        await this.push()
+        return
+      }
+
+      if (status.status === 'expired') {
+        update({ link: 'unlinked', pairError: '코드가 만료되었습니다. 새 코드를 받으세요.' })
+        await this.push()
+        return
+      }
+
+      this.schedulePairPoll(2000)
+    } catch {
+      this.schedulePairPoll(3000)
+    }
+  }
+
+  private async loadNotebooks(): Promise<void> {
+    try {
+      const list = await this.backend.listNotebooks()
+      if (this.disposed) return
       const keep = list.some((item) => item.id === state.notebookId) ? state.notebookId : (list[0]?.id ?? '')
       update({
         notebooks: list,
         notebookId: keep,
+        link: 'online',
         proxyDown: false,
         authMissing: false,
         cliMissing: false,
         setupError: undefined,
+        pairError: undefined,
         booted: true,
       })
-      return
+    } catch (error) {
+      if (this.disposed) return
+      if (error instanceof NotebookError) {
+        switch (error.code) {
+          case 'LINK_REQUIRED':
+            this.backend.clearToken()
+            await this.startPairing()
+            return
+          case 'CONNECTOR_OFFLINE':
+            update({ link: 'offline', notebooks: [], proxyDown: false, booted: true })
+            return
+          case 'AUTH_REQUIRED':
+            update({ link: 'online', notebooks: [], authMissing: true, booted: true })
+            return
+          case 'CLI_MISSING':
+            update({ link: 'online', notebooks: [], cliMissing: true, booted: true })
+            return
+          case 'NETWORK':
+            update({ link: 'offline', proxyDown: true, booted: true })
+            return
+          default:
+            update({ link: 'online', notebooks: [], setupError: error.message, booted: true })
+            return
+        }
+      }
+      update({ setupError: '노트북 목록을 불러오지 못했습니다.', booted: true })
     }
-
-    const error = notebooks.reason
-    if (error instanceof NotebookError && error.code === 'AUTH_REQUIRED') {
-      update({ authMissing: true, proxyDown: false, cliMissing: false, setupError: undefined, booted: true })
-      return
-    }
-    if (error instanceof NotebookError && error.code === 'CLI_MISSING') {
-      update({ cliMissing: true, proxyDown: false, authMissing: false, setupError: undefined, booted: true })
-      return
-    }
-    update({
-      proxyDown: error instanceof NotebookError ? error.code === 'NETWORK' : true,
-      setupError: error instanceof Error ? error.message : undefined,
-      booted: true,
-    })
   }
 
   async setNotebook(id: string): Promise<void> {
@@ -100,6 +257,27 @@ export class AskController {
     await this.push()
   }
 
+  async newPairCode(): Promise<void> {
+    await this.startPairing()
+  }
+
+  async unlink(): Promise<void> {
+    await this.backend.unlink().catch(() => {})
+    this.backend.clearToken()
+    update({
+      notebooks: [],
+      answer: '',
+      digest: '',
+      citations: [],
+      status: 'idle',
+      error: undefined,
+      authMissing: false,
+      cliMissing: false,
+      setupError: undefined,
+    })
+    await this.startPairing()
+  }
+
   async ask(question: string = state.question): Promise<void> {
     if (state.status === 'loading') return
 
@@ -110,18 +288,16 @@ export class AskController {
       return
     }
 
-    if (!state.notebookId) {
+    if (state.link !== 'online' || state.authMissing || state.cliMissing || !state.notebookId) {
       update({
         status: 'error',
-        error: state.proxyDown
-          ? 'NotebookLM 프록시에 연결할 수 없습니다. 서버에서 npm run proxy를 실행하세요.'
-          : state.authMissing
-            ? 'NotebookLM 세션이 없습니다. 서버에서 npm run login을 실행하세요.'
-            : state.cliMissing
-              ? '서버에 notebooklm CLI가 없습니다. .venv를 설치하세요.'
-              : state.setupError
-                ? state.setupError
-                : '질문할 노트북을 선택하세요.',
+        error: state.authMissing
+          ? '커넥터 PC의 NotebookLM 세션이 없습니다. `npm run login`을 실행하세요.'
+          : state.cliMissing
+            ? '커넥터 PC에 notebooklm CLI가 없습니다.'
+            : state.link === 'offline'
+              ? '커넥터가 꺼져 있습니다. PC에서 connector를 실행하세요.'
+              : '먼저 NotebookLM 연결을 완료하세요.',
         answer: '',
         digest: '',
         citations: [],
@@ -168,12 +344,23 @@ export class AskController {
       addRecent(trimmed)
     } catch (error) {
       if (requestId !== this.requestId) return
-      update({ status: 'error', error: describe(error), answer: '', digest: '', citations: [] })
+      if (error instanceof NotebookError && error.code === 'AUTH_REQUIRED') {
+        update({
+          status: 'error',
+          error: error.message,
+          answer: '',
+          digest: '',
+          citations: [],
+          authMissing: true,
+          link: 'online',
+        })
+      } else {
+        update({ status: 'error', error: describe(error), answer: '', digest: '', citations: [] })
+      }
     }
     await this.push()
   }
 
-  /** Tap/long-press retry on the glasses. */
   async retry(): Promise<void> {
     await this.ask(this.lastQuestion || state.question)
   }
@@ -192,7 +379,6 @@ export class AskController {
     await this.app.navigate(createCitationPage(index))
   }
 
-  /** Root page used by main.ts. */
   createRootPage() {
     return createAnswerPage({
       showSources: () => void this.showSources(),
@@ -200,14 +386,16 @@ export class AskController {
     })
   }
 
-  /** Pushes current state to the glasses, skipping unchanged containers. */
   async push(): Promise<void> {
-    // Only the root page owns the answer containers. A pushed sources/citation
-    // page reuses header/footer IDs, so writing to them here would corrupt it.
     if (this.app.currentID !== 'answer') return
     await this.pushText(CONTAINER.header, headerText(state), BRIGHTNESS.normal)
     await this.pushText(CONTAINER.body, answerText(state), BRIGHTNESS.bright)
     await this.pushText(CONTAINER.footer, footerText(state), BRIGHTNESS.dim)
+  }
+
+  dispose(): void {
+    this.disposed = true
+    this.clearPairTimer()
   }
 
   private async pushText(id: number, content: string, textColor: number): Promise<void> {
@@ -221,4 +409,8 @@ function describe(error: unknown): string {
   if (error instanceof NotebookError) return error.message
   if (error instanceof Error) return error.message
   return '알 수 없는 오류가 발생했습니다.'
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
 }

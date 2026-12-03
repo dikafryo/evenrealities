@@ -9,6 +9,16 @@ import type { Citation, NotebookSummary } from '../../services/notebook'
 
 export type AskStatus = 'idle' | 'loading' | 'done' | 'error'
 
+/**
+ * Relay pairing state:
+ *   unknown  - boot probe still running
+ *   unlinked - no token yet; a pairing code is being requested
+ *   waiting  - code shown; waiting for the connector to attach
+ *   online   - connector attached (may still have an auth/CLI problem)
+ *   offline  - token exists but the connector is not polling the relay
+ */
+export type LinkState = 'unknown' | 'unlinked' | 'waiting' | 'online' | 'offline'
+
 export type RecentQuestion = {
   question: string
   at: number
@@ -24,20 +34,28 @@ export type AskState = {
   digest: string
   citations: Citation[]
   status: AskStatus
+  link: LinkState
+  /** Pairing code and command shown while `link === "waiting"`. */
+  pairId?: string
+  pairCode?: string
+  pairCommand?: string
+  pairLocalCommand?: string
+  pairExpiresAt?: number
+  pairError?: string
   error?: string
   provider?: string
   elapsedMs?: number
   /** Canned backend in use (no real NotebookLM call). */
   mockMode?: boolean
-  /** Proxy reachable but no Google session. */
+  /** Connector is online but its NotebookLM CLI session is missing. */
   authMissing?: boolean
-  /** Proxy reachable but the notebooklm CLI is missing. */
+  /** Connector is online but the notebooklm CLI is missing. */
   cliMissing?: boolean
-  /** Proxy itself is unreachable. */
+  /** Relay itself is unreachable. */
   proxyDown?: boolean
   /** Boot-time configuration error that is not one of the flags above. */
   setupError?: string
-  /** A notebook/health refresh has completed at least once. */
+  /** A health/notebook refresh has completed at least once. */
   booted?: boolean
   recent: RecentQuestion[]
 }
@@ -78,6 +96,7 @@ export const state: AskState = {
   digest: '',
   citations: [],
   status: 'idle',
+  link: 'unknown',
   recent: persisted.recent ?? [],
 }
 

@@ -4,17 +4,126 @@ Even Realities G2 스마트글래스에서 **내 NotebookLM 노트북에 질문�
 
 - **폰**: 노트북 선택 + 질문 입력 (WebView 컴패니언 UI)
 - **안경**: 답변 요약 + 출처. 탭하면 출처 목록, 출처를 다시 탭하면 인용된 발췌문
-- **서버**: NotebookLM 세션을 보관하는 로컬 Node 프록시 (`notebooklm` CLI 구동)
+- **릴레이**: 앱이 호출하는 고정 도메인. 페어링 코드와 토큰만 다루고 **Google 세션은 저장하지 않음**
+- **커넥터**: 각 사용자의 PC에서 실행. 그 PC의 `notebooklm` CLI 세션으로 질문을 처리
 
 ```
-폰 WebView ──POST /ask────────▶ 프록시(Node) ──▶ notebooklm CLI ──▶ NotebookLM
-     │                              (세션 쿠키 보관)        (Google 비공개 RPC)
+폰 WebView ──/api/*──▶ 릴레이(Node) ──job──▶ 커넥터(각자 PC) ──▶ notebooklm CLI ──▶ NotebookLM
+     │                  (토큰·페어링)          (Google 세션 보관)
      └── Even SDK ──▶ G2 안경 (576×288)
 ```
 
 > NotebookLM은 2026년 7월 **Gemini Notebook**으로 이름이 바뀌었지만 같은 서비스입니다.
 > 공개 REST API가 없어서, 웹 UI와 같은 비공개 RPC를 쓰는 커뮤니티 CLI
-> [`notebooklm-py`](https://github.com/teng-lin/notebooklm-py)를 프록시에서 구동합니다.
+> [`notebooklm-py`](https://github.com/teng-lin/notebooklm-py)를 커넥터에서 구동합니다.
+
+---
+
+## 왜 앱 안에서 Google 로그인을 못 하나요?
+
+- NotebookLM은 공개 OAuth/API가 없고 **Google 웹 세션 쿠키**가 필요합니다.
+- Even 플러그인은 폰의 WebView에서 도는 웹앱이라 `google.com` 쿠키를 읽을 수 없고,
+  Google은 임베디드 WebView 로그인을 막습니다.
+- Even Hub 네트워크 화이트리스트는 **빌드마다 고정**이며 와일드카드가 없습니다.
+  그래서 공개 앱은 사용자마다 다른 self-hosted 주소를 직접 호출할 수 없습니다.
+
+그래서 **고정 릴레이 + 사용자 커넥터** 구조를 씁니다. 로그인은 각자 PC에서 한 번만 하고,
+앱은 릴레이가 발급한 토큰으로 자기 커넥터에 질문만 전달합니다.
+
+---
+
+## 빠른 시작 (인증 없이 UI 확인)
+
+```bash
+# 이 저장소 루트에서 (vm1: /var/services/web/apps/evenrealities/notebooklm)
+cd <이 저장소 루트>
+
+npm install
+
+# 터미널 1: 가짜 릴레이 (커넥터 없이 canned 응답)
+npm run proxy:mock
+
+# 터미널 2: Vite
+npm run dev
+```
+
+<http://localhost:5174> 을 열면 바로 질문 UI가 나옵니다(연결 절차 생략).
+패널 상단에 **MOCK** 배지가 뜨면 실제 NotebookLM을 호출하지 않는 상태입니다.
+
+- `?notebook=mock` : 릴레이 없이 브라우저 안에서만 가짜 백엔드
+- `?bridge=real` / `?mock=1` : Even 브리지 강제 선택
+
+---
+
+## 실제 연결 (릴레이 + 커넥터)
+
+### 1. 커넥터 PC 준비 (Google 로그인이 있는 곳)
+
+```bash
+# 이 저장소를 클론한 경우
+cd evenrealities
+uv venv .venv
+uv pip install --python .venv/bin/python "notebooklm-py[browser]"
+npm run login          # Google 로그인 창
+npm run auth           # status: ok 확인
+```
+
+로그인 없이 CLI만 전역 설치해도 됩니다.
+
+```bash
+uv tool install "notebooklm-py[browser]"
+notebooklm login
+notebooklm auth check --test
+```
+
+### 2. 릴레이 실행 (서버)
+
+```bash
+# 이 저장소 루트에서
+npm run relay          # 기본 127.0.0.1:8788
+```
+
+커넥터가 **다른 PC**에서 접속한다면 릴레이를 그 PC에서 닿는 주소로 열고,
+페어링 명령에 그 주소가 찍히도록 `PUBLIC_URL`을 지정합니다.
+
+```bash
+HOST=0.0.0.0 PUBLIC_URL=http://192.168.123.100:8788 npm run relay
+```
+
+- `PUBLIC_URL`은 커넥터가 접속할 릴레이 주소입니다.
+- Tailscale/LAN/리버스 프록시 중 실제로 닿는 주소를 쓰세요.
+- 공개 배포에서는 `PUBLIC_URL=https://relay.example.com` (HTTPS).
+
+### 3. 앱에서 코드 받기
+
+```bash
+npm run dev
+```
+
+<http://localhost:5174> 을 열면 **NotebookLM 연결** 카드에 8자리 코드와 명령이 뜹니다.
+(실기기는 아래 QR 절차로 접속)
+
+### 4. 커넥터 연결
+
+앱에 표시된 명령을 커넥터 PC에서 실행합니다.
+
+```bash
+# 저장소를 클론한 PC
+npm run connector -- --relay http://192.168.123.100:8788 --code ABCD-EFGH
+
+# 또는 npx (전역 CLI가 PATH에 있는 경우)
+npx -y github:dikafryo/evenrealities --relay http://192.168.123.100:8788 --code ABCD-EFGH
+```
+
+- 코드는 **10분간 1회용**입니다.
+- 커넥터는 성공하면 `~/.config/even-notebooklm/connector.json`에 토큰을 저장합니다.
+  다음부터는 `npm run connector`만 실행하면 됩니다.
+- 앱은 2초마다 연결 상태를 확인하고, 연결되면 자동으로 질문 화면으로 바뀝니다.
+
+### 5. 연결 해제
+
+앱의 **연결 해제**를 누르면 릴레이에서 사용자 토큰이 삭제되고 커넥터도 다음 poll에서 종료됩니다.
+PC에서 커넥터를 끄려면 `Ctrl-C`.
 
 ---
 
@@ -26,14 +135,6 @@ cd evenrealities
 ```
 
 기본 브랜치는 `evenrealities`이고, 이 앱이 저장소 루트에 있습니다.
-맥에서는 로그인만 필요하므로 CLI를 전역 설치해도 됩니다.
-
-```bash
-uv tool install "notebooklm-py[browser]"
-notebooklm login
-```
-
-이 저장소의 `npm run login`을 쓰려면 프로젝트 venv에 browser extra를 넣으세요.
 
 ```bash
 uv venv .venv
@@ -41,146 +142,34 @@ uv pip install --python .venv/bin/python "notebooklm-py[browser]"
 npm run login
 ```
 
-로그인 후 `~/.notebooklm/profiles/default/storage_state.json`을 vm1으로 복사하면 됩니다
-(아래 "실제 NotebookLM 연결" 참고).
-
----
-
-## 빠른 시작 (인증 없이 UI 확인)
-
-```bash
-# 이 저장소 루트에서 (vm1: /var/services/web/apps/evenrealities/notebooklm)
-cd <이 저장소 루트>
-
-# 1) 프론트 의존성
-npm install
-
-# 2) NotebookLM CLI (프로젝트 로컬 venv)
-uv venv .venv
-uv pip install --python .venv/bin/python notebooklm-py
-
-# 3) 터미널 1: 가짜 NotebookLM
-npm run proxy:mock
-
-# 4) 터미널 2: Vite
-npm run dev
-```
-
-<http://localhost:5174> 을 열면 폰 패널과 안경 프리뷰가 나란히 뜹니다.
-질문을 입력하고 **질문하기**를 누르면 가짜 답변이 양쪽에 표시됩니다.
-패널 상단에 **MOCK** 배지가 뜨면 실제 NotebookLM을 호출하지 않는 상태입니다.
-
-- `?notebook=mock` : 프록시 없이 브라우저 안에서만 가짜 백엔드
-- `?bridge=real` / `?mock=1` : Even 브리지 강제 선택
-
----
-
-## 실제 NotebookLM 연결
-
-### 1. CLI 준비
-
-```bash
-# 이 저장소 루트에서
-cd <이 저장소 루트>
-uv venv .venv
-uv pip install --python .venv/bin/python notebooklm-py
-npm run auth        # 세션 설정 후 "status": "ok" 확인 (아직이면 AUTH_REQUIRED)
-```
-
-`npm run auth`가 `"status": "ok"`를 보여주면 준비 완료입니다.
-프록시는 `NOTEBOOKLM_BIN` → `.venv/bin/notebooklm` → `PATH` 순으로 CLI를 찾습니다.
-
-### 2. Google 세션 (택 1)
-
-NotebookLM은 공개 API 키가 없고 **로그인된 브라우저 세션**이 필요합니다.
-세션 파일은 `~/.notebooklm/profiles/default/storage_state.json` (기본 프로필)에 저장됩니다.
-
-**A. 화면이 있는 PC에서 로그인 후 복사 (권장)**
-
-```bash
-# 로컬 PC(맥/윈도우)에서
-uv tool install "notebooklm-py[browser]"
-notebooklm login
-notebooklm auth check --test
-
-# vm1으로 복사
-ssh dikafryo@192.168.123.100 'mkdir -p ~/.notebooklm/profiles/default'
-scp ~/.notebooklm/profiles/default/storage_state.json \
-    dikafryo@192.168.123.100:~/.notebooklm/profiles/default/storage_state.json
-```
-
-**B. vm1에서 직접 로그인 (X/브라우저가 있는 경우)**
-
-```bash
-uv pip install --python .venv/bin/python "notebooklm-py[browser]"
-.venv/bin/playwright install chromium
-npm run login
-```
-
-**C. master token (무인 운용)**
-
-```bash
-uv pip install --python .venv/bin/python "notebooklm-py[headless]"
-npm run login -- --master-token --account you@example.com
-```
-
-> `storage_state.json`과 master token은 **구글 계정 전체 권한을 가진 자격증명**입니다.
-> 프로젝트에 커밋하지 말고, 파일 권한 `600`을 유지하세요. 이 앱은 세션을
-> `.ehpk`에 넣지 않고 서버에만 둡니다.
-
-### 3. 프록시 실행
-
-```bash
-npm run proxy
-```
-
-부팅 로그에 `mode: live`가 보이면 실제 연결입니다.
-`npm run dev` 페이지를 새로고침하면 **MOCK** 배지가 사라지고 노트북 목록이 뜹니다.
-
-### 4. (선택) `.env.local`
-
-프록시는 `--env-file-if-exists=.env.local`로 실행되지만, 이 저장소는 비밀값 보호를 위해
-`.env*` 파일을 만들지 않습니다. 필요하면 직접 만들고 `chmod 600` 하세요.
-
-| 변수 | 기본값 | 설명 |
-| --- | --- | --- |
-| `PORT` | `8788` | 프록시 포트 (Vite가 `/api`를 여기로 넘김) |
-| `HOST` | `127.0.0.1` | 바인딩. 직접 노출 구성에서만 `0.0.0.0` |
-| `NOTEBOOKLM_BIN` | 자동 | CLI 경로. 비우면 `.venv` → `PATH` |
-| `NOTEBOOKLM_HOME` | `~/.notebooklm` | 인증 파일 위치를 바꿀 때 |
-| `NOTEBOOKLM_PROFILE` | `default` | 여러 Google 계정 프로필을 쓸 때 CLI 프로필 이름 |
-| `ASK_SUFFIX` | 내장 문장 | NotebookLM에 덧붙이는 "안경용으로 짧게" 지시. 빈 값이면 질문만 전송 |
-| `ASK_TIMEOUT_MS` | `120000` | 질문 1회 타임아웃 |
-| `LIST_TIMEOUT_MS` | `60000` | 노트북·소스 목록 타임아웃 |
-| `RATE_LIMIT` | `20` | IP당 분당 질문 수 |
-| `ALLOWED_ORIGIN` | `*` | CORS 허용 오리진 |
-| `PROXY_MOCK` | — | `1`이면 실제 호출 없이 가짜 답변 |
+로그인 후 커넥터를 실행하면 됩니다(위 4번). vm1 릴레이에 접속하려면
+`--relay http://192.168.123.100:8788`처럼 vm1에서 닿는 주소를 넣으세요.
 
 ---
 
 ## 실기기(G2)에서 실행
 
 ```bash
-npm run proxy
+npm run relay
 npm run dev
 npx evenhub qr --url "http://192.168.123.100:5174"
 ```
 
 폰의 Even Realities 앱 → Even Hub 탭 → **Scan QR** 로 스캔합니다.
 
-이 구성에서 폰은 **Vite(5174)에만** 접속하고, Vite가 서버 내부에서 프록시(8788)로
-넘깁니다. 그래서 CORS와 화이트리스트가 단순합니다. `app.json`의 화이트리스트는
-현재 LAN IP 기준이니 IP가 바뀌면 함께 수정하세요.
+- 폰은 **Vite(5174)에만** 접속하고, Vite가 `/api`를 릴레이(8788)로 넘깁니다.
+- 커넥터는 폰이 아니라 **로그인한 PC**에서 실행합니다.
+- Tailscale: `npx evenhub qr --url "http://vm1.taila677f1.ts.net:5174"`.
+  `vite.config.ts`의 `allowedHosts`에 ts.net 이름이 등록되어 있습니다.
 
-### Tailscale (집 밖에서)
+### `.ehpk`로 배포할 때
 
-```bash
-npx evenhub qr --url "http://vm1.taila677f1.ts.net:5174"
-```
-
-- `vite.config.ts`의 `allowedHosts`에 `vm1.taila677f1.ts.net`과 `.ts.net`이 등록되어 있습니다.
-- 폰은 5174만 접속합니다. 프록시(8788)는 `127.0.0.1`에만 바인딩되어 테일넷에 노출되지 않습니다.
-- `app.json` 화이트리스트에 테일넷 오리진이 들어 있습니다.
+- `app.json`의 네트워크 화이트리스트에 **릴레이 도메인**을 추가합니다.
+  (예: `https://relay.example.com` — 와일드카드 불가)
+- 앱이 릴레이를 직접 호출하려면 빌드 시 `VITE_NOTEBOOK_API=https://relay.example.com`을 줍니다.
+  같은 도메인에서 `/api`로 리버스 프록시해도 됩니다.
+- `npm run pack` → `even-notebooklm.ehpk`
+- `.ehpk`에는 세션·토큰·서버 설정이 들어가지 않습니다. 연결 토큰은 실행 후 localStorage에만 저장됩니다.
 
 ---
 
@@ -188,7 +177,7 @@ npx evenhub qr --url "http://vm1.taila677f1.ts.net:5174"
 
 ```
 ┌──────────────────────────────┐
-│ 데모: 연구 노트         MOCK │  헤더 (밝기 3)
+│ 데모: 연구 노트         READY│  헤더 (밝기 3)
 ├──────────────────────────────┤
 │ 제공된 자료에 따르면 ...      │  답변 요약 (밝기 4)
 │ ...                          │  스크롤 가능
@@ -200,41 +189,33 @@ npx evenhub qr --url "http://vm1.taila677f1.ts.net:5174"
 | 입력 | 동작 |
 | --- | --- |
 | 스크롤 | 답변 본문 스크롤 (펌웨어) |
-| 탭 | 출처 목록 (인용이 있을 때) / 없으면 재질문 |
+| 탭 | 출처 목록 (인용이 있을 때) / 오류 시 재질문 |
 | 길게 누르기 | 같은 질문 다시 |
 | 더블탭 | 뒤로 / 루트에서는 종료 확인 |
 
-출처 목록에서 한 줄을 탭하면 그 인용문 발췌가 뜹니다.
-
-레이아웃은 세션 내내 고정이라, 답변이 도착할 때는 `textContainerUpgrade`로만
-갱신합니다(깜빡임 없음).
+연결 전에는 안경에 `LINK`와 페어링 코드가, 커넥터가 꺼져 있으면 `OFFLINE` 안내가 뜹니다.
+레이아웃은 세션 내내 고정이라 답변 도착 시 `textContainerUpgrade`로만 갱신합니다.
 
 ---
 
-## 프록시 API
+## 릴레이 API
 
-| 메서드 | 경로 | 응답 |
-| --- | --- | --- |
-| `GET` | `/health` | `{ ok, mock, cli, auth: "ok" \| "missing" \| "unknown" }` |
-| `GET` | `/notebooks` | `{ notebooks: [{ id, title, role }] }` |
-| `POST` | `/ask` | `{ answer, citations, provider, elapsedMs }` |
+| 메서드 | 경로 | 인증 | 설명 |
+| --- | --- | --- | --- |
+| `POST` | `/pair` | — | `{ pairId, code, expiresAt, command, localCommand }` |
+| `GET` | `/pair/:id` | — | `{ status: waiting\|connected\|expired, token? }` |
+| `POST` | `/connector/attach` | 코드 | 커넥터 토큰 발급 |
+| `GET` | `/connector/jobs` | 커넥터 Bearer | long-poll (25초) |
+| `POST` | `/connector/result` | 커넥터 Bearer | 작업 결과 |
+| `GET` | `/notebooks` | 앱 Bearer | 노트북 목록 |
+| `POST` | `/ask` | 앱 Bearer | `{ notebookId, question }` |
+| `POST` | `/unlink` | 앱 Bearer | 연결 해제 |
+| `GET` | `/health` | — | `{ ok, relay, mock, connectors }` |
 
-```bash
-curl -s localhost:8788/health
-curl -s localhost:8788/notebooks
-curl -s -X POST localhost:8788/ask \
-  -H 'Content-Type: application/json' \
-  -d '{"notebookId":"<id>","question":"핵심을 정리해 줘"}'
-```
-
-`citations[]`는 `{ citationNumber, sourceId, title, citedText, score }`입니다.
-NotebookLM 응답에는 출처 제목이 없어서, 프록시가 `source list` 결과를 5분 캐시해
-`sourceId → title`을 붙입니다.
-
-질문은 셸 인자로 넘기지 않고 임시 파일(`--prompt-file`)로 전달합니다. 선행 `-`나
-따옴표가 옵션으로 해석될 여지가 없고, 질문 본문은 로그에 남기지 않습니다(길이만 기록).
-
-NotebookLM 채팅은 세션 기반이라 프록시가 질문을 **한 번에 하나씩** 직렬화합니다.
+- 릴레이는 Google 세션을 저장하지 않습니다. 상태 파일에는 **해시된 토큰과 페어링 코드**만 남습니다.
+- 질문/답변은 메모리에서 중계되며 질문 본문은 로그에 남기지 않습니다(길이만).
+- 페어링 코드는 10분·1회용, `/pair`와 `/connector/attach`는 IP당 분당 10회로 제한합니다.
+- 커넥터가 꺼져 있으면 앱은 `CONNECTOR_OFFLINE`을 받고, 45초 이상 poll이 없으면 오프라인으로 판단합니다.
 
 ---
 
@@ -243,25 +224,20 @@ NotebookLM 채팅은 세션 기반이라 프록시가 질문을 **한 번에 하
 ```
 notebooklm/
 ├─ src/
-│  ├─ main.ts                     부트: 브리지 → 컨트롤러 → 패널
-│  ├─ core/                       Even SDK 어댑터·페이지 라우터·이벤트 정규화
 │  ├─ features/ask/
-│  │  ├─ state.ts                 공유 상태 + localStorage(노트북·최근 질문)
-│  │  ├─ render.ts                안경 문구 빌더 (마크다운 제거·시각폭 정렬)
-│  │  ├─ page.ts                  루트 답변 페이지 + 탭/길게
-│  │  ├─ sources-page.ts          출처 목록
-│  │  ├─ citation-page.ts         인용 발췌
-│  │  ├─ controller.ts            질문 오케스트레이션 + 안경 푸시
-│  │  ├─ panel.ts                 폰 UI
-│  │  └─ panel.css
-│  ├─ services/notebook.ts        Http/Mock 백엔드
-│  ├─ ui/tokens.ts                캔버스·타이포·밝기·시각폭
-│  └─ mock/                       개발용 브라우저 프리뷰 (.ehpk 제외)
-├─ server/notebook-proxy.mjs      CLI 구동·세션 보관·레이트리밋·CORS
-├─ scripts/notebooklm.sh          로컬 venv CLI 래퍼
-├─ scripts/preview-shot.mjs       헤드리스 스크린샷
-├─ app.json / vite.config.ts
-└─ .venv/                         notebooklm-py (gitignore)
+│  │  ├─ panel.ts            폰 UI: 페어링 카드 + 질문/답변
+│  │  ├─ controller.ts       페어링 폴링, 질문 오케스트레이션
+│  │  ├─ render.ts           안경 문구 (LINK/OFFLINE 상태 포함)
+│  │  └─ ...
+│  ├─ services/notebook.ts   릴레이 클라이언트 (토큰·pair API)
+│  └─ ...
+├─ server/
+│  ├─ relay.mjs              공개 릴레이: 페어링·토큰·long-poll
+│  └─ notebook-core.mjs      로컬 CLI 실행 (커넥터만 사용)
+├─ connector/
+│  └─ connect.mjs            사용자 PC에서 실행하는 커넥터
+├─ scripts/notebooklm.sh     로컬 venv CLI 래퍼
+└─ app.json / vite.config.ts
 ```
 
 ---
@@ -270,43 +246,70 @@ notebooklm/
 
 | 명령 | 설명 |
 | --- | --- |
-| `npm run dev` | Vite 개발 서버 (5174, 목 프리뷰 포함) |
-| `npm run proxy` | 실제 NotebookLM 프록시 (8788) |
-| `npm run proxy:mock` | 인증 없이 가짜 답변 |
-| `npm run auth` | `notebooklm auth check --test` |
-| `npm run login` | Google 로그인 (화면 필요) |
-| `npm run notebooks` | 터미널에서 노트북 목록 확인 |
-| `npm test` | 렌더·상태·백엔드 테스트 (vitest) |
+| `npm run dev` | Vite 개발 서버 (5174) |
+| `npm run relay` | 릴레이 (8788) |
+| `npm run proxy` | `relay` 별칭 |
+| `npm run proxy:mock` | 커넥터 없이 canned 응답 |
+| `npm run connector -- --relay <url> --code <code>` | 커넥터 페어링/실행 |
+| `npm run auth` | 커넥터 PC의 `notebooklm auth check --test` |
+| `npm run login` | Google 로그인 |
+| `npm test` | vitest (렌더·릴레이 클라이언트) |
 | `npm run build` | `tsc --noEmit` + Vite 빌드 |
-| `npm run pack` | `.ehpk` 패키징 (`even-notebooklm.ehpk`) |
-| `npm run shot -- --question "..."` | 헤드리스 스크린샷 (`shots/`) |
+| `npm run pack` | `.ehpk` 패키징 |
+| `npm run shot -- --question "..."` | 헤드리스 스크린샷 |
+
+---
+
+## 설정
+
+릴레이 (`npm run relay`):
+
+| 변수 | 기본값 | 설명 |
+| --- | --- | --- |
+| `PORT` | `8788` | 릴레이 포트 |
+| `HOST` | `127.0.0.1` | 바인딩. 다른 PC의 커넥터를 받으려면 `0.0.0.0` |
+| `PUBLIC_URL` | — | 커넥터가 접속할 릴레이 주소. 페어링 명령에 사용 |
+| `CONNECTOR_COMMAND` | `npx -y github:dikafryo/evenrealities` | 앱에 표시할 커넥터 명령 |
+| `RELAY_STATE_FILE` | `server/.relay-state.json` | 해시된 토큰·페어링 상태 |
+| `ALLOWED_ORIGIN` | `*` | CORS |
+| `PROXY_MOCK` | — | `1`이면 커넥터 없이 canned 응답 |
+
+커넥터/코어 (`npm run connector`, `server/notebook-core.mjs`):
+
+| 변수 | 기본값 | 설명 |
+| --- | --- | --- |
+| `NOTEBOOKLM_BIN` | 자동 | CLI 경로. `.venv/bin/notebooklm` → `PATH` |
+| `NOTEBOOKLM_HOME` | `~/.notebooklm` | 인증 파일 위치 |
+| `NOTEBOOKLM_PROFILE` | `default` | CLI 프로필 이름 |
+| `ASK_SUFFIX` | 내장 문장 | NotebookLM에 덧붙이는 "안경용으로 짧게" 지시 |
+| `ASK_TIMEOUT_MS` | `120000` | CLI 질문 타임아웃 |
+| `LIST_TIMEOUT_MS` | `60000` | 노트북·소스 목록 타임아웃 |
+| `CONNECTOR_CONFIG` | `~/.config/even-notebooklm/connector.json` | 커넥터 토큰 저장 위치 |
+
+`npm run relay`는 `.env.local`을 자동으로 읽습니다(`--env-file-if-exists`).
+`.env*` 파일은 저장소에 커밋하지 마세요.
 
 ---
 
 ## 주의사항
 
-**비공식 API**: 이 앱은 Google이 공개하지 않은 NotebookLM 웹 RPC를 사용합니다.
+**비공식 API**: Google이 공개하지 않은 NotebookLM 웹 RPC를 사용합니다.
 Google이 내부 엔드포인트를 바꾸면 `notebooklm-py` 업데이트가 필요할 수 있습니다.
-프로토타입·개인용에는 적합하지만, 서비스 수준 보장은 없습니다.
 
-**요금·한도**: NotebookLM 계정의 채팅 한도(특히 무료 티어)를 그대로 씁니다.
-프록시 자체 제한은 `RATE_LIMIT`(기본 분당 20회)입니다.
+**릴레이의 신뢰 범위**: 릴레이는 Google 세션을 갖지 않지만, 질문과 답변이 메모리를 거칩니다.
+공개 릴레이는 HTTPS로 운영하고, 로그에 본문을 남기지 마세요.
 
-**프라이버시**: 질문과 답변은 NotebookLM(Google)으로 전송됩니다. 민감한 자료에는
-주의하세요. 프록시는 질문 본문을 로그에 남기지 않습니다.
+**쿼터**: NotebookLM 계정의 채팅 한도를 그대로 씁니다. 사용자별 분당 20회 제한이 릴레이에 있습니다.
+
+**프라이버시**: 질문과 답변은 사용자의 커넥터 PC에서 NotebookLM(Google)으로 전송됩니다.
+릴레이는 중계만 합니다.
 
 **한글 글리프**: G2 펌웨어 폰트에 한글이 있는지는 실기기에서 확인해야 합니다.
-없으면 답변이 조용히 사라집니다. 가장 먼저 한국어 노트북 제목과 한국어 답변을
-안경에서 확인하세요. 헤더·푸터 상태 문구는 일부러 ASCII만 씁니다.
+없으면 답변이 조용히 사라집니다. 헤더·푸터 상태 문구는 일부러 ASCII만 씁니다.
 
-**다중 사용자**: 이 프록시는 **한 사람의 Google 계정**을 전제로 합니다. 여러 명이
-쓰려면 사용자별 세션·인증을 별도로 설계해야 합니다. 프록시를 외부에 직접 노출하지
-말고, 필요하면 리버스 프록시 앞단에 인증을 두세요.
-
-**배포**: `.ehpk`에는 세션이 들어가지 않습니다. 공개 배포 시 프록시를 HTTPS 도메인에
-올리고 `VITE_NOTEBOOK_API=https://...`로 빌드한 뒤 `app.json` 화이트리스트에 그
-도메인을 추가하세요. `package_id`도 배포 전에 고유값으로 바꾸고
-`evenhub create even-notebooklm.ehpk --name "..." --tagline "..."`로 등록합니다.
+**공개 배포**: `app.json` 화이트리스트는 빌드마다 고정입니다. 릴레이 도메인을 정한 뒤
+`app.json`에 추가하고 `npm run pack`하세요. 사용자별 self-hosted 주소를 자유롭게 받으려면
+앱을 사용자별로 빌드해야 합니다(화이트리스트 제약).
 
 ---
 
@@ -314,18 +317,18 @@ Google이 내부 엔드포인트를 바꾸면 `notebooklm-py` 업데이트가 �
 
 | 증상 | 확인 |
 | --- | --- |
-| 배지가 `NO AUTH` | `npm run auth` → `npm run login` 또는 storage_state 복사 |
-| 배지가 `OFFLINE` | `npm run proxy` 실행 여부, 포트 8788 충돌 |
-| 노트북이 안 보임 | NotebookLM 웹에서 노트북이 있는 계정인지 확인 |
-| 답변이 안경에 안 보임 | 한글 글리프 문제 또는 답변이 비어 있음. 폰 패널의 답변 확인 |
-| `CLI_MISSING` | `.venv` 설치 또는 `NOTEBOOKLM_BIN` 지정 |
-| 질문이 자꾸 실패 | NotebookLM 웹에서 같은 질문을 해보고 한도·세션 확인 |
+| 앱에 코드가 안 뜸 | 릴레이 실행 여부, `/health`의 `relay`, Vite `/api` 프록시 |
+| `CONNECTOR_OFFLINE` | 커넥터 PC에서 `npm run connector` 실행, `--relay` 주소 확인 |
+| `NO AUTH` | 커넥터 PC에서 `npm run auth` / `npm run login` |
+| 코드가 만료됨 | 앱에서 "새 코드 받기" 후 커넥터를 새 코드로 재실행 |
+| 커넥터가 401 | 연결이 해제됨. 앱에서 새 코드를 받아 다시 실행 |
+| 한글이 안 보임 | G2 글리프 문제. 폰 패널의 답변 텍스트 확인 |
+| `CLI_MISSING` | 커넥터 PC에 notebooklm-py 설치 또는 `NOTEBOOKLM_BIN` 지정 |
 
 ---
 
 ## 참고
 
 - Even Hub 문서: <https://hub.evenrealities.com/docs/get-started/overview>
-- 디스플레이: <https://hub.evenrealities.com/docs/build/display>
-- 네트워킹: <https://hub.evenrealities.com/docs/build/networking>
+- 네트워킹(화이트리스트): <https://hub.evenrealities.com/docs/build/networking>
 - notebooklm-py: <https://github.com/teng-lin/notebooklm-py>

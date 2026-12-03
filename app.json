@@ -8,7 +8,7 @@
   "permissions": [
     {
       "name": "network",
-      "desc": "Sends the question you type to your own NotebookLM proxy and shows the grounded answer on the glasses.",
+      "desc": "Pairs with your own NotebookLM relay and runs a connector on your PC; shows the grounded answer on the glasses.",
       "whitelist": [
         "http://vm1.taila677f1.ts.net:5174",
         "http://100.127.89.84:5174",

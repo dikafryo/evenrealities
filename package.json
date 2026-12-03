@@ -5,8 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "proxy": "node --env-file-if-exists=.env.local server/notebook-proxy.mjs",
-    "proxy:mock": "PROXY_MOCK=1 node server/notebook-proxy.mjs",
+    "relay": "node --env-file-if-exists=.env.local server/relay.mjs",
+    "proxy": "npm run relay",
+    "proxy:mock": "PROXY_MOCK=1 node server/relay.mjs",
+    "connector": "node connector/connect.mjs",
     "auth": "scripts/notebooklm.sh auth check --test",
     "auth:json": "scripts/notebooklm.sh auth check --json",
     "login": "scripts/notebooklm.sh login",
@@ -17,6 +19,9 @@
     "simulate": "evenhub-simulator http://localhost:5174",
     "shot": "node scripts/preview-shot.mjs",
     "test": "vitest run"
+  },
+  "bin": {
+    "even-notebooklm-connector": "connector/connect.mjs"
   },
   "dependencies": {
     "@evenrealities/even_hub_sdk": "^0.0.16"

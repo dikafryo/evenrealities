@@ -20,6 +20,7 @@ function base(overrides: Partial<AskState> = {}): AskState {
     digest: '',
     citations: [],
     status: 'idle',
+    link: 'online',
     recent: [],
     ...overrides,
   }
@@ -105,5 +106,18 @@ describe('glasses copy', () => {
         }),
       ),
     ).toContain('Tap: sources (1)')
+  })
+
+  it('shows the pairing code while waiting for the connector', () => {
+    const text = answerText(base({ link: 'waiting', pairCode: 'ABCD-EFGH' }))
+    expect(text).toContain('ABCD-EFGH')
+    expect(footerText(base({ link: 'waiting' }))).toContain('폰에서')
+    expect(headerText(base({ link: 'waiting' })).trimEnd().endsWith('LINK')).toBe(true)
+  })
+
+  it('explains an offline connector instead of showing an empty answer', () => {
+    const text = answerText(base({ link: 'offline' }))
+    expect(text).toContain('커넥터가 꺼져 있습니다')
+    expect(footerText(base({ link: 'offline' }))).toContain('폰에서')
   })
 })

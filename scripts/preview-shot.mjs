@@ -76,9 +76,9 @@ await page.waitForFunction('window.__evenMock?.ping === "pong"', { timeout: 15_0
 await new Promise((resolve) => setTimeout(resolve, 500))
 
 if (question) {
-  await page.waitForSelector('.nb-input', { timeout: 10_000 })
+  await page.waitForSelector('.nb-work .nb-primary', { timeout: 10_000 })
   await page.type('.nb-input', question, { delay: 8 })
-  await page.click('.nb-primary')
+  await page.click('.nb-work .nb-primary')
   await page.waitForFunction(
     () => {
       const root = document.querySelector('.nb')

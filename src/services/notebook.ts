@@ -1,10 +1,10 @@
 /**
- * NotebookLM backends.
+ * NotebookLM relay backend.
  *
- * The browser never talks to Google. A local Node proxy (server/notebook-proxy.mjs)
- * drives the authenticated `notebooklm` CLI and returns a small, stable JSON
- * shape. That keeps the Google session cookie outside the `.ehpk` and keeps the
- * client replaceable: MockNotebookBackend implements the same interface.
+ * The app never talks to Google and never holds a NotebookLM session. It talks
+ * to a relay that forwards jobs to a connector running on the user's own
+ * machine. Pairing is a one-time code; the resulting bearer token is the only
+ * credential the app stores (localStorage).
  */
 
 export type NotebookSummary = {
@@ -33,20 +33,39 @@ export type AskResponse = {
 
 export type NotebookHealth = {
   mock: boolean
-  /** `missing` means the proxy has no Google session yet (run notebooklm login). */
-  auth: 'ok' | 'missing' | 'unknown'
-  /** Whether the notebooklm CLI was found by the proxy. */
-  cli: boolean
+  relay: boolean
+  connectors: number
 }
+
+export type PairInfo = {
+  pairId: string
+  code: string
+  expiresAt: number
+  command: string
+  localCommand: string
+}
+
+export type PairStatus =
+  | { status: 'waiting'; expiresAt?: number }
+  | { status: 'connected'; token: string }
+  | { status: 'expired' }
 
 export interface NotebookBackend {
   readonly id: string
+  hasToken(): boolean
+  link(token: string): void
+  clearToken(): void
   health(): Promise<NotebookHealth>
+  pair(): Promise<PairInfo>
+  pairStatus(pairId: string): Promise<PairStatus>
+  unlink(): Promise<void>
   listNotebooks(): Promise<NotebookSummary[]>
   ask(notebookId: string, question: string): Promise<AskResponse>
 }
 
 export type NotebookErrorCode =
+  | 'LINK_REQUIRED'
+  | 'CONNECTOR_OFFLINE'
   | 'AUTH_REQUIRED'
   | 'RATE_LIMITED'
   | 'NO_NOTEBOOK'
@@ -70,85 +89,156 @@ type ErrorBody = {
   code?: string
 }
 
-type NotebooksBody = {
-  notebooks?: Array<{ id?: string; title?: string; source_count?: number; sourceCount?: number; role?: string }>
+const TOKEN_KEY = 'even-notebooklm:link:v1'
+
+function readToken(): string {
+  try {
+    return typeof localStorage === 'undefined' ? '' : (localStorage.getItem(TOKEN_KEY) ?? '')
+  } catch {
+    return ''
+  }
 }
 
-type AskBody = {
-  answer?: string
-  citations?: Array<{
-    sourceId?: string
-    source_id?: string
-    title?: string
-    citationNumber?: number
-    citation_number?: number
-    citedText?: string
-    cited_text?: string
-    score?: number
-  }>
-  provider?: string
-  elapsedMs?: number
-  conversationId?: string
-  turnNumber?: number
+function writeToken(token: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return
+    if (token) localStorage.setItem(TOKEN_KEY, token)
+    else localStorage.removeItem(TOKEN_KEY)
+  } catch {
+    // Private browsing can disable storage; the token still works in-session.
+  }
 }
 
-function authMessage(): string {
-  return 'NotebookLM 세션이 없습니다. 서버에서 `npm run login`으로 로그인하거나 storage_state.json을 ~/.notebooklm/profiles/default/에 복사하세요.'
-}
-
-function mapError(status: number, body: ErrorBody): NotebookError {
-  const code = body.code ?? ''
-  if (status === 401 || code === 'AUTH_REQUIRED' || code === 'AUTH') {
-    return new NotebookError(authMessage(), 'AUTH_REQUIRED')
+function relayErrorMessage(code: string, status: number, body: ErrorBody): NotebookError {
+  switch (code) {
+    case 'LINK_REQUIRED':
+      return new NotebookError('연결이 필요합니다. 폰에 표시된 코드로 커넥터를 연결하세요.', 'LINK_REQUIRED')
+    case 'CONNECTOR_OFFLINE':
+      return new NotebookError('커넥터가 꺼져 있습니다. PC에서 connector를 실행하세요.', 'CONNECTOR_OFFLINE')
+    case 'AUTH_REQUIRED':
+      return new NotebookError(
+        body.error ?? '커넥터 PC의 NotebookLM 세션이 없습니다. `npm run login`을 실행하세요.',
+        'AUTH_REQUIRED',
+      )
+    case 'CLI_MISSING':
+      return new NotebookError(
+        body.error ?? '커넥터 PC에 notebooklm CLI가 없습니다. notebooklm-py를 설치하세요.',
+        'CLI_MISSING',
+      )
+    case 'RATE_LIMITED':
+      return new NotebookError('요청이 너무 많습니다. 잠시 후 다시 시도하세요.', 'RATE_LIMITED')
+    case 'TIMEOUT':
+      return new NotebookError('커넥터 응답이 늦어 시간이 초과되었습니다. 다시 시도하세요.', 'TIMEOUT')
+    case 'NO_NOTEBOOK':
+      return new NotebookError(body.error ?? '질문할 노트북을 먼저 선택하세요.', 'NO_NOTEBOOK')
+    default:
+      return new NotebookError(body.error ?? `NotebookLM 릴레이 오류 (${status})`, 'UPSTREAM')
   }
-  if (status === 429 || code === 'RATE_LIMITED') {
-    return new NotebookError('NotebookLM 요청이 너무 많습니다. 잠시 후 다시 시도하세요.', 'RATE_LIMITED')
-  }
-  if (status === 504 || code === 'TIMEOUT') {
-    return new NotebookError('NotebookLM 응답이 늦어 시간이 초과되었습니다. 다시 시도하세요.', 'TIMEOUT')
-  }
-  if (status === 503 && code === 'CLI_MISSING') {
-    return new NotebookError(
-      '서버에 notebooklm CLI가 없습니다. notebooklm/.venv 를 설치하거나 NOTEBOOKLM_BIN을 지정하세요.',
-      'CLI_MISSING',
-    )
-  }
-  if (code === 'NO_NOTEBOOK' || status === 400) {
-    return new NotebookError(body.error ?? '질문할 노트북을 먼저 선택하세요.', 'NO_NOTEBOOK')
-  }
-  return new NotebookError(body.error ?? `NotebookLM 프록시 오류 (${status})`, 'UPSTREAM')
 }
 
 export class HttpNotebookBackend implements NotebookBackend {
-  readonly id = 'notebooklm-proxy'
+  readonly id = 'notebooklm-relay'
+  private token: string
 
-  constructor(private readonly baseUrl: string) {}
+  constructor(private readonly baseUrl: string) {
+    this.token = readToken()
+  }
+
+  hasToken(): boolean {
+    return this.token.length > 0
+  }
+
+  link(token: string): void {
+    this.token = token
+    writeToken(token)
+  }
+
+  clearToken(): void {
+    this.token = ''
+    writeToken('')
+  }
 
   async health(): Promise<NotebookHealth> {
     try {
-      const response = await fetch(this.url('/health'), { signal: AbortSignal.timeout(4000) })
-      if (!response.ok) return { mock: false, auth: 'unknown', cli: false }
+      const response = await fetch(this.url('/health'), { signal: AbortSignal.timeout(5000) })
+      if (!response.ok) return { mock: false, relay: false, connectors: 0 }
       const data = (await response.json()) as Partial<NotebookHealth>
       return {
         mock: Boolean(data.mock),
-        auth: data.auth === 'ok' || data.auth === 'missing' ? data.auth : 'unknown',
-        cli: Boolean(data.cli),
+        relay: Boolean(data.relay),
+        connectors: Number(data.connectors ?? 0),
       }
     } catch {
-      return { mock: false, auth: 'unknown', cli: false }
+      return { mock: false, relay: false, connectors: 0 }
+    }
+  }
+
+  async pair(): Promise<PairInfo> {
+    let response: Response
+    try {
+      response = await fetch(this.url('/pair'), { method: 'POST', signal: AbortSignal.timeout(10000) })
+    } catch {
+      throw new NotebookError('릴레이에 연결할 수 없습니다. 주소와 네트워크를 확인하세요.', 'NETWORK')
+    }
+    const body = (await response.json().catch(() => ({}))) as Partial<PairInfo> & ErrorBody
+    if (!response.ok || !body.pairId || !body.code) {
+      throw relayErrorMessage(body.code ?? '', response.status, body)
+    }
+    return {
+      pairId: String(body.pairId),
+      code: String(body.code),
+      expiresAt: Number(body.expiresAt ?? Date.now() + 600000),
+      command: String(body.command ?? ''),
+      localCommand: String(body.localCommand ?? ''),
+    }
+  }
+
+  async pairStatus(pairId: string): Promise<PairStatus> {
+    let response: Response
+    try {
+      response = await fetch(this.url(`/pair/${encodeURIComponent(pairId)}`), {
+        signal: AbortSignal.timeout(10000),
+      })
+    } catch {
+      return { status: 'waiting' }
+    }
+    if (response.status === 404 || response.status === 410) return { status: 'expired' }
+    const body = (await response.json().catch(() => ({}))) as Partial<PairStatus> & { token?: string; expiresAt?: number }
+    if (body.status === 'connected' && body.token) return { status: 'connected', token: body.token }
+    if (body.status === 'expired') return { status: 'expired' }
+    return { status: 'waiting', expiresAt: body.expiresAt }
+  }
+
+  async unlink(): Promise<void> {
+    if (!this.token) return
+    try {
+      await fetch(this.url('/unlink'), {
+        method: 'POST',
+        headers: this.headers(),
+        signal: AbortSignal.timeout(8000),
+      })
+    } catch {
+      // The relay may be unreachable; clearing the local token is enough here.
     }
   }
 
   async listNotebooks(): Promise<NotebookSummary[]> {
+    if (!this.token) throw new NotebookError('연결이 필요합니다.', 'LINK_REQUIRED')
+
     let response: Response
     try {
-      response = await fetch(this.url('/notebooks'), { signal: AbortSignal.timeout(65000) })
+      response = await fetch(this.url('/notebooks'), {
+        headers: this.headers(),
+        signal: AbortSignal.timeout(40000),
+      })
     } catch {
-      throw new NotebookError('NotebookLM 프록시에 연결할 수 없습니다. `npm run proxy`가 실행 중인지 확인하세요.', 'NETWORK')
+      throw new NotebookError('릴레이에 연결할 수 없습니다. 주소와 네트워크를 확인하세요.', 'NETWORK')
     }
 
-    const body = (await response.json().catch(() => ({}))) as NotebooksBody & ErrorBody
-    if (!response.ok) throw mapError(response.status, body)
+    const body = (await response.json().catch(() => ({}))) as {
+      notebooks?: Array<{ id?: string; title?: string; source_count?: number; sourceCount?: number; role?: string }>
+    } & ErrorBody
+    if (!response.ok) throw this.fail(response.status, body)
 
     return (body.notebooks ?? []).map((item) => ({
       id: String(item.id ?? ''),
@@ -159,22 +249,39 @@ export class HttpNotebookBackend implements NotebookBackend {
   }
 
   async ask(notebookId: string, question: string): Promise<AskResponse> {
+    if (!this.token) throw new NotebookError('연결이 필요합니다.', 'LINK_REQUIRED')
     if (!notebookId) throw new NotebookError('질문할 노트북을 먼저 선택하세요.', 'NO_NOTEBOOK')
 
     let response: Response
     try {
       response = await fetch(this.url('/ask'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: this.headers(),
         body: JSON.stringify({ notebookId, question }),
         signal: AbortSignal.timeout(150000),
       })
     } catch {
-      throw new NotebookError('NotebookLM 프록시에 연결할 수 없습니다. `npm run proxy`가 실행 중인지 확인하세요.', 'NETWORK')
+      throw new NotebookError('릴레이에 연결할 수 없습니다. 주소와 네트워크를 확인하세요.', 'NETWORK')
     }
 
-    const body = (await response.json().catch(() => ({}))) as AskBody & ErrorBody
-    if (!response.ok) throw mapError(response.status, body)
+    const body = (await response.json().catch(() => ({}))) as {
+      answer?: string
+      citations?: Array<{
+        sourceId?: string
+        source_id?: string
+        title?: string
+        citationNumber?: number
+        citation_number?: number
+        citedText?: string
+        cited_text?: string
+        score?: number
+      }>
+      provider?: string
+      elapsedMs?: number
+      conversationId?: string
+      turnNumber?: number
+    } & ErrorBody
+    if (!response.ok) throw this.fail(response.status, body)
 
     const answer = typeof body.answer === 'string' ? body.answer : ''
     if (!answer.trim()) throw new NotebookError('NotebookLM이 빈 답변을 돌려줬습니다.', 'UPSTREAM')
@@ -188,10 +295,30 @@ export class HttpNotebookBackend implements NotebookBackend {
         text: String(item.citedText ?? item.cited_text ?? ''),
         score: item.score,
       })),
-      provider: body.provider ?? this.id,
+      provider: body.provider ?? 'notebooklm',
       elapsedMs: body.elapsedMs ?? 0,
       conversationId: body.conversationId,
       turnNumber: body.turnNumber,
+    }
+  }
+
+  private fail(status: number, body: ErrorBody): NotebookError {
+    const code = body.code ?? ''
+    if (status === 401 && code === 'LINK_REQUIRED') {
+      this.clearToken()
+      return relayErrorMessage('LINK_REQUIRED', status, body)
+    }
+    if (status === 401 && !code) {
+      this.clearToken()
+      return relayErrorMessage('LINK_REQUIRED', status, body)
+    }
+    return relayErrorMessage(code, status, body)
+  }
+
+  private headers(): Record<string, string> {
+    return {
+      'Content-Type': 'application/json',
+      ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
     }
   }
 
@@ -211,9 +338,33 @@ const MOCK_ANSWER = `제공된 자료에 따르면 핵심은 세 가지입니다
 export class MockNotebookBackend implements NotebookBackend {
   readonly id = 'mock'
 
-  async health(): Promise<NotebookHealth> {
-    return { mock: true, auth: 'ok', cli: true }
+  hasToken(): boolean {
+    return true
   }
+
+  link(): void {}
+
+  clearToken(): void {}
+
+  async health(): Promise<NotebookHealth> {
+    return { mock: true, relay: true, connectors: 1 }
+  }
+
+  async pair(): Promise<PairInfo> {
+    return {
+      pairId: 'mock',
+      code: 'MOCK-CODE',
+      expiresAt: Date.now() + 600000,
+      command: 'MOCK',
+      localCommand: 'MOCK',
+    }
+  }
+
+  async pairStatus(): Promise<PairStatus> {
+    return { status: 'connected', token: 'mock' }
+  }
+
+  async unlink(): Promise<void> {}
 
   async listNotebooks(): Promise<NotebookSummary[]> {
     await delay(120)
@@ -257,7 +408,7 @@ function delay(ms: number): Promise<void> {
 }
 
 /**
- * `?notebook=mock` forces the offline backend in dev. Otherwise the HTTP proxy
+ * `?notebook=mock` forces the offline backend in dev. Otherwise the HTTP relay
  * is used (relative `/api` in dev, `VITE_NOTEBOOK_API` for packaged builds).
  */
 export function createNotebookBackend(): NotebookBackend {
