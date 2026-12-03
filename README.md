@@ -35,7 +35,7 @@ Even Realities G2 스마트글래스에서 **내 NotebookLM 노트북에 질문�
 ## 빠른 시작 (인증 없이 UI 확인)
 
 ```bash
-# 이 저장소 루트에서 (vm1: /var/services/web/apps/evenrealities/notebooklm)
+# 이 저장소 루트에서 (vm1: /var/services/web/sw4u/even/notebooklm)
 cd <이 저장소 루트>
 
 npm install
@@ -165,32 +165,32 @@ npx evenhub qr --url "http://192.168.123.100:5174"
 ### `.ehpk`로 배포할 때
 
 - `app.json`의 네트워크 화이트리스트에 **릴레이 도메인**을 추가합니다.
-  (예: `https://www.sw4u.kr` — 와일드카드 불가)
-- 앱이 릴레이를 직접 호출하려면 빌드 시 `VITE_NOTEBOOK_API=https://www.sw4u.kr/notebooklm-api`를 줍니다.
+  (예: `https://even.sw4u.kr` — 와일드카드 불가)
+- 앱이 릴레이를 직접 호출하려면 빌드 시 `VITE_NOTEBOOK_API=https://even.sw4u.kr/notebooklm`를 줍니다.
 - `VITE_NOTEBOOK_API=... npm run pack` → `even-notebooklm.ehpk`
 - `.ehpk`에는 세션·토큰·서버 설정이 들어가지 않습니다. 연결 토큰은 실행 후 localStorage에만 저장됩니다.
 
 이 서버에 배포한 예:
 
 ```bash
-# 릴레이 (172.18.0.1:8788 → NPM/nginx가 https://www.sw4u.kr/notebooklm-api 로 노출)
+# 릴레이 (172.18.0.1:8788 → NPM/nginx가 https://even.sw4u.kr/notebooklm 로 노출)
 docker run -d --name even-notebooklm-relay --restart unless-stopped \
   -p 172.18.0.1:8788:8788 \
-  -v /var/services/web/apps/evenrealities/notebooklm/server:/app/server:ro \
+  -v /var/services/web/sw4u/even/notebooklm/server:/app/server:ro \
   -v even-notebooklm-relay-state:/state \
   -e HOST=0.0.0.0 -e PORT=8788 \
-  -e PUBLIC_URL=https://www.sw4u.kr/notebooklm-api \
+  -e PUBLIC_URL=https://even.sw4u.kr/notebooklm \
   -e RELAY_STATE_FILE=/state/relay-state.json \
   node:24-alpine node /app/server/relay.mjs
 
 # 앱 빌드
-VITE_NOTEBOOK_API=https://www.sw4u.kr/notebooklm-api npm run pack
+VITE_NOTEBOOK_API=https://even.sw4u.kr/notebooklm npm run pack
 ```
 
-nginx `www.sw4u.kr` 블록에 추가한 location:
+nginx `even.sw4u.kr` vhost의 `/notebooklm/` location:
 
 ```nginx
-location /notebooklm-api/ {
+location /notebooklm/ {
     proxy_pass http://172.18.0.1:8788/;
     proxy_http_version 1.1;
     proxy_set_header Host $host;
