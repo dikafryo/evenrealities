@@ -18,10 +18,39 @@ Even Realities G2 스마트글래스에서 **내 NotebookLM 노트북에 질문�
 
 ---
 
+## 맥에서 클론하기
+
+```bash
+git clone https://github.com/dikafryo/evenrealities.git
+cd evenrealities
+```
+
+기본 브랜치는 `evenrealities`이고, 이 앱이 저장소 루트에 있습니다.
+맥에서는 로그인만 필요하므로 CLI를 전역 설치해도 됩니다.
+
+```bash
+uv tool install "notebooklm-py[browser]"
+notebooklm login
+```
+
+이 저장소의 `npm run login`을 쓰려면 프로젝트 venv에 browser extra를 넣으세요.
+
+```bash
+uv venv .venv
+uv pip install --python .venv/bin/python "notebooklm-py[browser]"
+npm run login
+```
+
+로그인 후 `~/.notebooklm/profiles/default/storage_state.json`을 vm1으로 복사하면 됩니다
+(아래 "실제 NotebookLM 연결" 참고).
+
+---
+
 ## 빠른 시작 (인증 없이 UI 확인)
 
 ```bash
-cd /var/services/web/apps/evenrealities/notebooklm
+# 이 저장소 루트에서 (vm1: /var/services/web/apps/evenrealities/notebooklm)
+cd <이 저장소 루트>
 
 # 1) 프론트 의존성
 npm install
@@ -51,7 +80,8 @@ npm run dev
 ### 1. CLI 준비
 
 ```bash
-cd /var/services/web/apps/evenrealities/notebooklm
+# 이 저장소 루트에서
+cd <이 저장소 루트>
 uv venv .venv
 uv pip install --python .venv/bin/python notebooklm-py
 npm run auth        # 세션 설정 후 "status": "ok" 확인 (아직이면 AUTH_REQUIRED)
