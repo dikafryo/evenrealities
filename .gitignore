@@ -1,0 +1,12 @@
+node_modules/
+dist/
+*.ehpk
+shots/
+.tmp/
+.venv/
+.auth/
+.env
+.env.local
+.env.*.local
+.DS_Store
+proxy.log

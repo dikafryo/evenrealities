@@ -1,0 +1,35 @@
+{
+  "name": "even-notebooklm",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "proxy": "node --env-file-if-exists=.env.local server/notebook-proxy.mjs",
+    "proxy:mock": "PROXY_MOCK=1 node server/notebook-proxy.mjs",
+    "auth": "scripts/notebooklm.sh auth check --test",
+    "auth:json": "scripts/notebooklm.sh auth check --json",
+    "login": "scripts/notebooklm.sh login",
+    "notebooks": "scripts/notebooklm.sh list",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "pack": "npm run build && evenhub pack app.json dist -o even-notebooklm.ehpk --sdk-ver 0.0.16",
+    "simulate": "evenhub-simulator http://localhost:5174",
+    "shot": "node scripts/preview-shot.mjs",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@evenrealities/even_hub_sdk": "^0.0.16"
+  },
+  "devDependencies": {
+    "@evenrealities/evenhub-cli": "^0.2.0",
+    "@evenrealities/evenhub-simulator": "^0.9.5",
+    "puppeteer-core": "^25.16.0",
+    "typescript": "^5.7.0",
+    "vite": "^7.3.7",
+    "vitest": "^5.0.5"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true
+  }
+}

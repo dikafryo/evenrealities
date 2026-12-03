@@ -1,0 +1,127 @@
+/* Dev-only chrome for the browser mock preview. Never shipped in the .ehpk. */
+
+.er-shell {
+  display: grid;
+  grid-template-columns: minmax(320px, 420px) minmax(0, 1fr);
+  align-items: start;
+  gap: 28px;
+  max-width: 1320px;
+  margin: 0 auto;
+  padding: 24px;
+  box-sizing: border-box;
+  min-height: 100vh;
+}
+
+.er-panel {
+  min-width: 0;
+}
+
+.er-stage {
+  position: sticky;
+  top: 24px;
+  min-width: 0;
+}
+
+@media (max-width: 1000px) {
+  .er-shell {
+    grid-template-columns: 1fr;
+  }
+
+  .er-stage {
+    position: static;
+    order: -1;
+  }
+}
+
+.er-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+}
+
+.er-frame {
+  position: relative;
+  width: 100%;
+  max-width: 760px;
+  padding: 14px;
+  border: 1px solid #3a3a3a;
+  border-radius: 18px;
+  background: linear-gradient(180deg, #1b1b1b, #141414);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+}
+
+.er-frame-label {
+  margin: 0 0 10px 2px;
+  color: #9a9a9a;
+  font: 600 11px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.14em;
+}
+
+.er-lens {
+  display: block;
+  width: 100%;
+  aspect-ratio: 2 / 1;
+  border-radius: 10px;
+  background: #08110b;
+  box-shadow: inset 0 0 0 1px #243026, inset 0 0 42px rgba(80, 255, 140, 0.08);
+  cursor: pointer;
+  touch-action: none;
+}
+
+.er-controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.er-controls button,
+.er-exit button {
+  padding: 8px 14px;
+  border: 1px solid #3d3d3d;
+  border-radius: 9px;
+  background: #232323;
+  color: #e5e5e5;
+  font: 500 13px/1 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.er-controls button:hover,
+.er-exit button:hover {
+  border-color: #6f6f6f;
+  background: #2b2b2b;
+}
+
+.er-controls button:active {
+  transform: translateY(1px);
+}
+
+.er-hint {
+  max-width: 620px;
+  margin: 0;
+  color: #8a8a8a;
+  font: 12px/1.5 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  text-align: center;
+}
+
+.er-exit {
+  position: absolute;
+  inset: 52px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 10px;
+  background: rgba(8, 17, 11, 0.94);
+  color: #e5e5e5;
+  font: 13px/1.5 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  text-align: center;
+  padding: 16px;
+  box-sizing: border-box;
+}
+
+.er-exit[hidden] {
+  display: none;
+}
